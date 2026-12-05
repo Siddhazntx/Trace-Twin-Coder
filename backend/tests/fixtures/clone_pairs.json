@@ -1,0 +1,32 @@
+{
+  "similar_pairs": [
+    {
+      "src": "services/billing.py::compute_invoice_subtotal",
+      "dst": "utils/pricing.py::calculate_subtotal",
+      "type": "similar",
+      "clone_type": "exact",
+      "min_similarity": 0.95
+    },
+    {
+      "src": "services/billing.py::compute_discounted_invoice",
+      "dst": "utils/pricing.py::compute_discounted_order",
+      "type": "similar",
+      "clone_type": "near",
+      "min_similarity": 0.75
+    }
+  ],
+  "non_clones": [
+    {
+      "src": "utils/pricing.py::format_currency",
+      "dst": "models/product.py::count_nested_categories"
+    },
+    {
+      "src": "utils/pricing.py::format_currency",
+      "dst": "services/billing.py::compute_invoice_subtotal"
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "services/cart.py::CartService.on_checkout_complete"
+    }
+  ]
+}

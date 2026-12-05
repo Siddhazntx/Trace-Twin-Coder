@@ -1,0 +1,142 @@
+{
+  "imports": [
+    {
+      "src": "main.py",
+      "dst": "utils/pricing.py",
+      "type": "imports",
+      "line": 3
+    },
+    {
+      "src": "main.py",
+      "dst": "models/product.py",
+      "type": "imports",
+      "line": 4
+    },
+    {
+      "src": "main.py",
+      "dst": "services/cart.py",
+      "type": "imports",
+      "line": 5
+    },
+    {
+      "src": "services/cart.py",
+      "dst": "models/product.py",
+      "type": "imports",
+      "line": 5
+    },
+    {
+      "src": "services/cart.py",
+      "dst": "utils/pricing.py",
+      "type": "imports",
+      "line": 6
+    }
+  ],
+  "calls": [
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "models/product.py::Product",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 10
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "models/product.py::Product",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 11
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "services/cart.py::CartService.__init__",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 12
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "services/cart.py::CartService.add_item",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 13
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "services/cart.py::CartService.add_item",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 14
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "services/cart.py::CartService.checkout",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 15
+    },
+    {
+      "src": "main.py::run_demo_checkout",
+      "dst": "utils/pricing.py::format_currency",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 16
+    },
+    {
+      "src": "models/product.py::Product.apply_discount",
+      "dst": "models/product.py::Product.validate_price",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 23
+    },
+    {
+      "src": "models/product.py::count_nested_categories",
+      "dst": "models/product.py::count_nested_categories",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 35
+    },
+    {
+      "src": "services/cart.py::CartService.add_item",
+      "dst": "models/product.py::Product.validate_price",
+      "type": "calls",
+      "confidence": "likely",
+      "line": 19
+    },
+    {
+      "src": "services/cart.py::CartService.add_item",
+      "dst": "services/cart.py::CartService._recalculate",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 22
+    },
+    {
+      "src": "services/cart.py::CartService._recalculate",
+      "dst": "utils/pricing.py::calculate_subtotal",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 27
+    },
+    {
+      "src": "services/cart.py::CartService.checkout",
+      "dst": "services/cart.py::CartService._recalculate",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 41
+    },
+    {
+      "src": "services/cart.py::CartService.checkout",
+      "dst": "services/cart.py::CartService.notify_plugins",
+      "type": "calls",
+      "confidence": "certain",
+      "line": 43
+    }
+  ],
+  "unresolved": [
+    {
+      "function_id": "services/cart.py::CartService.notify_plugins",
+      "expr": "handler(total)",
+      "line": 37,
+      "reason": "dynamic_call"
+    }
+  ]
+}
