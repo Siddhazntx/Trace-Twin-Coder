@@ -39,6 +39,8 @@ class RepoStats(BaseModel):
     skipped_files: int = Field(default=0, ge=0)
     skipped_reasons: dict[str, int] = Field(default_factory=dict)
     skipped_details: list[SkippedFile] = Field(default_factory=list)
+    clone_truncated: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class RepoMetadata(BaseModel):
@@ -78,6 +80,7 @@ class GraphNode(BaseModel):
     signature: Optional[str] = None
     docstring: Optional[str] = None
     code: Optional[str] = None
+    is_test: bool = False
 
     @field_validator("code")
     @classmethod
@@ -209,3 +212,6 @@ class JobStatusResponse(BaseModel):
 
 class RepoGraphResponse(RepoGraph):
     """Response payload for ``GET /api/repos/{repo_id}/graph``."""
+
+
+GraphPayload = RepoGraph

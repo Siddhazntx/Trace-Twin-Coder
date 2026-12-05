@@ -33,10 +33,23 @@ MAX_CODE_LINES: int = 200
 
 TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test"})
 
-# Similarity / clone detection defaults (used in later steps)
+# Similarity / clone detection defaults
 EXACT_CLONE_THRESHOLD: float = 0.95
-NEAR_CLONE_THRESHOLD: float = 0.75
+NEAR_CLONE_THRESHOLD: float = 0.70
+NEAR_CLONE_EMIT_THRESHOLD: float = 0.50
 MIN_CLONE_LOC: int = 5
+MIN_CLONE_BODY_LINES: int = 4
+MIN_CLONE_TOKENS: int = 12
+CLONE_SHINGLE_SIZE: int = 5
+HOSTED_MAX_CLONE_FUNCTIONS: int = 5000
+
+GENERATED_OR_VENDOR_PATTERNS: tuple[str, ...] = (
+    "*_pb2.py",
+    "*_pb2_grpc.py",
+    "*.generated.py",
+    "vendor/*",
+    "third_party/*",
+)
 
 # Hosted / API safety limits
 HOSTED_MAX_FILES: int = 2000
