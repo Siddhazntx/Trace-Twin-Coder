@@ -1,0 +1,495 @@
+"""Module map construction and import/call resolution for extracted Python files."""
+
+from __future__ import annotations
+
+import builtins
+import sys
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import Optional
+
+from app.models import CallsEdge, GraphNode, ImportsEdge, UnresolvedCall
+from app.parser.extract import CallSite, ExtractedFile, ExtractedSymbol, ImportSpec
+
+BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+
+# Common builtin container/string methods ignored on untyped receivers
+BUILTIN_METHOD_NAMES: frozenset[str] = frozenset(
+    {
+        "add",
+        "append",
+        "clear",
+        "copy",
+        "count",
+        "decode",
+        "encode",
+        "endswith",
+        "extend",
+        "format",
+        "get",
+        "index",
+        "insert",
+        "items",
+        "join",
+        "keys",
+        "lower",
+        "pop",
+        "remove",
+        "replace",
+        "reverse",
+        "sort",
+        "split",
+        "splitlines",
+        "startswith",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "update",
+        "upper",
+        "values",
+    }
+)
+
+STDLIB_TOP_LEVEL: frozenset[str] = frozenset(sys.stdlib_module_names) | {"__future__"}
+
+
+@dataclass
+class ResolutionResult:
+    """Resolved imports, calls, unresolved call sites, and external leaf nodes."""
+
+    import_edges: list[ImportsEdge] = field(default_factory=list)
+    call_edges: list[CallsEdge] = field(default_factory=list)
+    unresolved: list[UnresolvedCall] = field(default_factory=list)
+    external_nodes: dict[str, GraphNode] = field(default_factory=dict)
+
+
+@dataclass
+class _ResolvedBinding:
+    kind: str  # "local_module", "local_symbol", "stdlib", "external"
+    target: str  # file_path, symbol_id, or dotted external name
+
+
+def build_module_map(files: list[ExtractedFile]) -> dict[str, str]:
+    """Map dotted module names to repo-relative file paths.
+
+    Supports plain paths, leading ``src/`` stripped, and ``__init__.py`` packages.
+    """
+    module_map: dict[str, str] = {}
+    for ef in files:
+        rel = ef.file.rel_path
+        candidates = [rel]
+        if rel.startswith("src/"):
+            candidates.append(rel[len("src/") :])
+
+        for path_str in candidates:
+            p = PurePosixPath(path_str)
+            if p.name == "__init__.py":
+                parts = p.parts[:-1]
+                if parts:
+                    module_map.setdefault(".".join(parts), rel)
+            else:
+                parts = list(p.parts)
+                parts[-1] = p.stem
+                module_map.setdefault(".".join(parts), rel)
+    return module_map
+
+
+def _is_stdlib_module(dotted_name: str) -> bool:
+    top = dotted_name.split(".", 1)[0]
+    return top in STDLIB_TOP_LEVEL
+
+
+def _resolve_relative_module(file_path: str, level: int, module: Optional[str]) -> str:
+    """Resolve a relative import's base dotted module name."""
+    parts = list(PurePosixPath(file_path).parts[:-1])  # package dir parts
+    up = max(0, level - 1)
+    if up > len(parts):
+        base_parts: list[str] = []
+    elif up > 0:
+        base_parts = parts[: len(parts) - up]
+    else:
+        base_parts = parts
+
+    if module:
+        return ".".join(base_parts + module.split(".")) if base_parts else module
+    return ".".join(base_parts)
+
+
+class _RepoResolver:
+    def __init__(self, extracted_files: list[ExtractedFile]) -> None:
+        self.files = extracted_files
+        self.module_map = build_module_map(extracted_files)
+        self.file_by_path: dict[str, ExtractedFile] = {
+            ef.file.rel_path: ef for ef in extracted_files
+        }
+        self.symbol_by_id: dict[str, ExtractedSymbol] = {}
+        self.symbols_by_file_qname: dict[tuple[str, str], ExtractedSymbol] = {}
+        self.classes_by_file_name: dict[tuple[str, str], ExtractedSymbol] = {}
+        self.methods_by_name: dict[str, list[ExtractedSymbol]] = {}
+        self.file_has_wildcard: dict[str, bool] = {}
+        self.file_bindings: dict[str, dict[str, _ResolvedBinding]] = {}
+
+        self.result = ResolutionResult()
+        self._index_symbols()
+
+    def _index_symbols(self) -> None:
+        for ef in self.files:
+            for sym in ef.symbols:
+                self.symbol_by_id[sym.id] = sym
+                self.symbols_by_file_qname.setdefault((ef.file.rel_path, sym.qualified_name), sym)
+                if sym.type == "class":
+                    self.classes_by_file_name.setdefault((ef.file.rel_path, sym.name), sym)
+                if sym.type == "method":
+                    self.methods_by_name.setdefault(sym.name, []).append(sym)
+
+    def _ensure_external_node(self, dotted_name: str) -> str:
+        ext_id = f"ext::{dotted_name}"
+        if ext_id not in self.result.external_nodes:
+            self.result.external_nodes[ext_id] = GraphNode(
+                id=ext_id,
+                type="external",
+                name=dotted_name,
+                parent=None,
+            )
+        return ext_id
+
+    def _class_call_target(self, cls_sym: ExtractedSymbol) -> str:
+        """Return `Class.__init__` if defined, else `Class`."""
+        init_sym = self.symbols_by_file_qname.get(
+            (cls_sym.file_path, f"{cls_sym.qualified_name}.__init__")
+        )
+        return init_sym.id if init_sym is not None else cls_sym.id
+
+    def _resolve_imports(self) -> None:
+        for ef in self.files:
+            file_path = ef.file.rel_path
+            bindings: dict[str, _ResolvedBinding] = {}
+            has_wildcard = False
+
+            for imp in ef.imports:
+                if imp.kind == "import":
+                    mod_name = imp.module or ""
+                    local_path = self.module_map.get(mod_name)
+                    bind_name = imp.alias or mod_name.split(".", 1)[0]
+                    if local_path is not None:
+                        self.result.import_edges.append(
+                            ImportsEdge(src=file_path, dst=local_path, line=imp.line)
+                        )
+                        bindings[bind_name] = _ResolvedBinding("local_module", local_path)
+                    elif _is_stdlib_module(mod_name):
+                        bindings[bind_name] = _ResolvedBinding("stdlib", mod_name)
+                    else:
+                        ext_id = self._ensure_external_node(mod_name)
+                        self.result.import_edges.append(
+                            ImportsEdge(src=file_path, dst=ext_id, line=imp.line)
+                        )
+                        bindings[bind_name] = _ResolvedBinding("external", mod_name)
+                    continue
+
+                # from ... import ...
+                if imp.level > 0:
+                    base_mod = _resolve_relative_module(file_path, imp.level, imp.module)
+                else:
+                    base_mod = imp.module or ""
+
+                if imp.name == "*":
+                    has_wildcard = True
+                    local_path = self.module_map.get(base_mod)
+                    if local_path is not None:
+                        self.result.import_edges.append(
+                            ImportsEdge(src=file_path, dst=local_path, line=imp.line)
+                        )
+                    elif base_mod and not _is_stdlib_module(base_mod):
+                        ext_id = self._ensure_external_node(base_mod)
+                        self.result.import_edges.append(
+                            ImportsEdge(src=file_path, dst=ext_id, line=imp.line)
+                        )
+                    continue
+
+                imported_name = imp.name or ""
+                bind_name = imp.alias or imported_name
+                sub_mod = f"{base_mod}.{imported_name}" if base_mod else imported_name
+
+                # Check if `from pkg import submod` refers to a local module
+                sub_local = self.module_map.get(sub_mod)
+                if sub_local is not None:
+                    self.result.import_edges.append(
+                        ImportsEdge(src=file_path, dst=sub_local, line=imp.line)
+                    )
+                    bindings[bind_name] = _ResolvedBinding("local_module", sub_local)
+                    continue
+
+                local_path = self.module_map.get(base_mod)
+                if local_path is not None:
+                    self.result.import_edges.append(
+                        ImportsEdge(src=file_path, dst=local_path, line=imp.line)
+                    )
+                    sym = self.symbols_by_file_qname.get((local_path, imported_name))
+                    if sym is not None:
+                        bindings[bind_name] = _ResolvedBinding("local_symbol", sym.id)
+                    else:
+                        bindings[bind_name] = _ResolvedBinding("local_module", local_path)
+                elif base_mod and _is_stdlib_module(base_mod):
+                    bindings[bind_name] = _ResolvedBinding("stdlib", f"{base_mod}.{imported_name}")
+                else:
+                    target_ext = f"{base_mod}.{imported_name}" if base_mod else imported_name
+                    ext_id = self._ensure_external_node(target_ext)
+                    self.result.import_edges.append(
+                        ImportsEdge(src=file_path, dst=ext_id, line=imp.line)
+                    )
+                    bindings[bind_name] = _ResolvedBinding("external", target_ext)
+
+            self.file_has_wildcard[file_path] = has_wildcard
+            self.file_bindings[file_path] = bindings
+
+    def _resolve_type_to_class(self, file_path: str, type_name: str) -> Optional[ExtractedSymbol]:
+        """Resolve a class name (e.g. `Product` or `models.product.Product`) to a Class symbol."""
+        short = type_name.split(".")[-1]
+        cls_sym = self.classes_by_file_name.get((file_path, short))
+        if cls_sym is not None:
+            return cls_sym
+        binding = self.file_bindings.get(file_path, {}).get(short)
+        if binding and binding.kind == "local_symbol":
+            sym = self.symbol_by_id.get(binding.target)
+            if sym is not None and sym.type == "class":
+                return sym
+        return None
+
+    def _resolve_calls(self) -> None:
+        for ef in self.files:
+            file_path = ef.file.rel_path
+            bindings = self.file_bindings.get(file_path, {})
+
+            for sym in ef.symbols:
+                if sym.type not in ("function", "method"):
+                    continue
+                for call in sym.calls:
+                    self._resolve_single_call(sym, call, bindings)
+
+    def _resolve_single_call(
+        self,
+        caller: ExtractedSymbol,
+        call: CallSite,
+        bindings: dict[str, _ResolvedBinding],
+    ) -> None:
+        file_path = caller.file_path
+
+        # Builtin `getattr(...)` itself is ignored; the dynamic invocation of its result is flagged.
+        if call.is_getattr_call:
+            return
+
+        if call.is_dynamic or not call.attr_chain:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="dynamic_call",
+                )
+            )
+            return
+
+        chain = call.attr_chain
+
+        # 1. Bare name call: `foo(...)`
+        if len(chain) == 1:
+            name = chain[0]
+            if name in BUILTIN_NAMES:
+                return
+
+            # Nested function inside caller
+            nested = self.symbols_by_file_qname.get((file_path, f"{caller.qualified_name}.{name}"))
+            if nested is not None:
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=nested.id, confidence="certain", line=call.line)
+                )
+                return
+
+            # Same-file top-level symbol (including recursive self-call)
+            local_sym = self.symbols_by_file_qname.get((file_path, name))
+            if local_sym is not None:
+                dst = (
+                    self._class_call_target(local_sym)
+                    if local_sym.type == "class"
+                    else local_sym.id
+                )
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=dst, confidence="certain", line=call.line)
+                )
+                return
+
+            # Imported symbol
+            binding = bindings.get(name)
+            if binding is not None:
+                if binding.kind == "stdlib":
+                    return
+                if binding.kind == "local_symbol":
+                    target_sym = self.symbol_by_id[binding.target]
+                    dst = (
+                        self._class_call_target(target_sym)
+                        if target_sym.type == "class"
+                        else target_sym.id
+                    )
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=dst, confidence="certain", line=call.line)
+                    )
+                    return
+                if binding.kind == "external":
+                    ext_id = self._ensure_external_node(binding.target)
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=ext_id, confidence="certain", line=call.line)
+                    )
+                    return
+
+            # Unresolved bare name (e.g. wildcard import or unknown)
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
+            return
+
+        # 2. Attribute call: `receiver.attr(...)` or `a.b.c(...)`
+        receiver = chain[0]
+        method_name = chain[-1]
+
+        # 2a. `self.method(...)` or `cls.method(...)` inside a class method
+        if receiver in ("self", "cls") and len(chain) == 2 and caller.type == "method":
+            enclosing_class = self.symbol_by_id.get(caller.parent)
+            if enclosing_class is not None:
+                target_method = self.symbols_by_file_qname.get(
+                    (file_path, f"{enclosing_class.qualified_name}.{method_name}")
+                )
+                if target_method is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(
+                            src=caller.id,
+                            dst=target_method.id,
+                            confidence="certain",
+                            line=call.line,
+                        )
+                    )
+                    return
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
+            return
+
+        # 2b. Imported module or alias: `pr.format_currency(...)` or `os.path.join(...)`
+        binding = bindings.get(receiver)
+        if binding is not None and len(chain) == 2:
+            if binding.kind == "stdlib":
+                return
+            if binding.kind == "local_module":
+                target_sym = self.symbols_by_file_qname.get((binding.target, method_name))
+                if target_sym is not None:
+                    dst = (
+                        self._class_call_target(target_sym)
+                        if target_sym.type == "class"
+                        else target_sym.id
+                    )
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=dst, confidence="certain", line=call.line)
+                    )
+                    return
+            if binding.kind == "external":
+                ext_id = self._ensure_external_node(f"{binding.target}.{method_name}")
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=ext_id, confidence="certain", line=call.line)
+                )
+                return
+
+        if binding is not None and binding.kind == "stdlib":
+            return
+        if binding is not None and binding.kind == "external":
+            ext_id = self._ensure_external_node(f"{binding.target}.{'.'.join(chain[1:])}")
+            self.result.call_edges.append(
+                CallsEdge(src=caller.id, dst=ext_id, confidence="certain", line=call.line)
+            )
+            return
+
+        # 2c. Typed local variable (`cart = CartService(...)`) or annotated parameter (`product: Product`)
+        if len(chain) == 2:
+            if receiver in caller.var_types:
+                cls_sym = self._resolve_type_to_class(file_path, caller.var_types[receiver])
+                if cls_sym is not None:
+                    target_method = self.symbols_by_file_qname.get(
+                        (cls_sym.file_path, f"{cls_sym.qualified_name}.{method_name}")
+                    )
+                    if target_method is not None:
+                        self.result.call_edges.append(
+                            CallsEdge(
+                                src=caller.id,
+                                dst=target_method.id,
+                                confidence="certain",
+                                line=call.line,
+                            )
+                        )
+                        return
+            if receiver in caller.param_types:
+                cls_sym = self._resolve_type_to_class(file_path, caller.param_types[receiver])
+                if cls_sym is not None:
+                    target_method = self.symbols_by_file_qname.get(
+                        (cls_sym.file_path, f"{cls_sym.qualified_name}.{method_name}")
+                    )
+                    if target_method is not None:
+                        self.result.call_edges.append(
+                            CallsEdge(
+                                src=caller.id,
+                                dst=target_method.id,
+                                confidence="likely",
+                                line=call.line,
+                            )
+                        )
+                        return
+
+        # 2d. Untyped receiver fallback: ignore common builtin container/string methods
+        if method_name in BUILTIN_METHOD_NAMES:
+            return
+
+        candidates = self.methods_by_name.get(method_name, [])
+        if len(candidates) == 1:
+            self.result.call_edges.append(
+                CallsEdge(
+                    src=caller.id,
+                    dst=candidates[0].id,
+                    confidence="possible",
+                    line=call.line,
+                )
+            )
+        elif len(candidates) > 1:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="ambiguous_attribute",
+                )
+            )
+        else:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
+
+    def resolve(self) -> ResolutionResult:
+        self._resolve_imports()
+        self._resolve_calls()
+        return self.result
+
+
+def resolve_repository(extracted_files: list[ExtractedFile]) -> ResolutionResult:
+    """Resolve imports and call sites across all extracted files in a repository."""
+    return _RepoResolver(extracted_files).resolve()
