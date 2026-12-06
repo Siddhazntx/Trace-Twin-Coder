@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Background,
   Controls,
@@ -6,11 +6,13 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  useReactFlow,
   type NodeMouseHandler,
   type NodeProps,
 } from "@xyflow/react";
 import { buildFlowLayout, type CodeFlowNode } from "../graph/layout";
-import { computeLodGraph } from "../graph/lod";
+import { computeLodGraph, type LodFilters } from "../graph/lod";
+import type { FocusRequest } from "../store";
 import type { GraphPayload } from "../types";
 
 const TYPE_BADGE: Record<string, { bg: string; fg: string; label: string }> = {
@@ -120,18 +122,44 @@ export interface MapCanvasProps {
   graph: GraphPayload;
   expanded: Set<string>;
   selectedNodeId: string | null;
+  filters: LodFilters;
+  focusRequest: FocusRequest | null;
   onToggleExpand: (nodeId: string) => void;
   onSelectNode: (nodeId: string | null) => void;
+}
+
+function FocusController({ focusRequest }: { focusRequest: FocusRequest | null }) {
+  const { fitView } = useReactFlow();
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const timer = window.setTimeout(() => {
+      fitView({
+        nodes: [{ id: focusRequest.nodeId }],
+        duration: 350,
+        padding: 0.45,
+        maxZoom: 1.4,
+      });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [focusRequest, fitView]);
+
+  return null;
 }
 
 export function MapCanvas({
   graph,
   expanded,
   selectedNodeId,
+  filters,
+  focusRequest,
   onToggleExpand,
   onSelectNode,
 }: MapCanvasProps) {
-  const lod = useMemo(() => computeLodGraph(graph, expanded), [graph, expanded]);
+  const lod = useMemo(
+    () => computeLodGraph(graph, expanded, filters),
+    [graph, expanded, filters]
+  );
 
   const { flowNodes, flowEdges } = useMemo(() => {
     const layout = buildFlowLayout(lod.nodes, lod.edges, expanded, lod.childrenCountById);
@@ -211,6 +239,7 @@ export function MapCanvas({
           maskColor="rgba(2, 6, 23, 0.7)"
           style={{ background: "#0f172a", border: "1px solid #334155" }}
         />
+        <FocusController focusRequest={focusRequest} />
       </ReactFlow>
     </div>
   );

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { codeToHtml } from "shiki";
+import type { ConfidenceFilter } from "../store";
 import type {
   CallConfidence,
   CallsEdge,
@@ -12,6 +13,8 @@ import type {
 export interface InspectorProps {
   graph: GraphPayload;
   selectedNodeId: string;
+  confidenceFilter: ConfidenceFilter;
+  similarityThreshold: number;
   onSelectNode: (nodeId: string) => void;
   onClose: () => void;
 }
@@ -45,6 +48,8 @@ const CLONE_STYLES: Record<CloneType, { bg: string; fg: string }> = {
 export function Inspector({
   graph,
   selectedNodeId,
+  confidenceFilter,
+  similarityThreshold,
   onSelectNode,
   onClose,
 }: InspectorProps) {
@@ -110,6 +115,7 @@ export function Inspector({
 
     for (const edge of graph.edges) {
       if (edge.type === "calls") {
+        if (!confidenceFilter[edge.confidence]) continue;
         if (edge.dst === node.id) {
           incoming.push({ edge, peer: nodeById.get(edge.src) });
         }
@@ -117,6 +123,7 @@ export function Inspector({
           outgoing.push({ edge, peer: nodeById.get(edge.dst) });
         }
       } else if (edge.type === "similar") {
+        if (edge.similarity < similarityThreshold) continue;
         if (edge.src === node.id || edge.dst === node.id) {
           const peerId = edge.src === node.id ? edge.dst : edge.src;
           similar.push({
@@ -137,7 +144,7 @@ export function Inspector({
       unresolvedCalls: unresolved,
       similarFunctions: similar.sort((a, b) => b.similarity - a.similarity),
     };
-  }, [graph.edges, graph.unresolved, node, nodeById]);
+  }, [graph.edges, graph.unresolved, node, nodeById, confidenceFilter, similarityThreshold]);
 
   if (!node) {
     return null;

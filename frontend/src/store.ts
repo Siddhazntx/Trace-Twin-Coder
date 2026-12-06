@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadDemoGraph } from "./api";
-import type { GraphPayload } from "./types";
+import type { CallConfidence, GraphNode, GraphPayload } from "./types";
+
+export type ConfidenceFilter = Record<CallConfidence, boolean>;
+
+export interface FocusRequest {
+  nodeId: string;
+  seq: number;
+}
 
 export interface GraphStore {
   graph: GraphPayload | null;
@@ -8,9 +15,19 @@ export interface GraphStore {
   error: string | null;
   expanded: Set<string>;
   selectedNodeId: string | null;
+  confidenceFilter: ConfidenceFilter;
+  similarityThreshold: number;
+  showTests: boolean;
+  showExternal: boolean;
+  focusRequest: FocusRequest | null;
   toggleExpand: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
+  focusNode: (nodeId: string) => void;
   collapseAll: () => void;
+  toggleConfidence: (key: CallConfidence) => void;
+  setSimilarityThreshold: (value: number) => void;
+  toggleShowTests: () => void;
+  toggleShowExternal: () => void;
   reloadDemo: (name?: string) => void;
 }
 
@@ -21,24 +38,38 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
-  const reloadDemo = useCallback((name = initialDemo) => {
-    setLoading(true);
-    setError(null);
-    loadDemoGraph(name)
-      .then((payload) => {
-        setGraph(payload);
-        setExpanded(new Set());
-        setSelectedNodeId(null);
-      })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : "Failed to load graph";
-        setError(message);
-        setGraph(null);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [initialDemo]);
+  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>({
+    certain: true,
+    likely: true,
+    possible: false,
+  });
+  const [similarityThreshold, setSimilarityThreshold] = useState<number>(0.7);
+  const [showTests, setShowTests] = useState<boolean>(false);
+  const [showExternal, setShowExternal] = useState<boolean>(false);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+
+  const reloadDemo = useCallback(
+    (name = initialDemo) => {
+      setLoading(true);
+      setError(null);
+      loadDemoGraph(name)
+        .then((payload) => {
+          setGraph(payload);
+          setExpanded(new Set());
+          setSelectedNodeId(null);
+          setFocusRequest(null);
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : "Failed to load graph";
+          setError(message);
+          setGraph(null);
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+    },
+    [initialDemo]
+  );
 
   useEffect(() => {
     reloadDemo(initialDemo);
@@ -60,8 +91,49 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     setSelectedNodeId(nodeId);
   }, []);
 
+  const focusNode = useCallback(
+    (nodeId: string) => {
+      if (graph) {
+        const nodeById = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+        const target = nodeById.get(nodeId);
+        if (target) {
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            let cur: string | null | undefined = target.parent;
+            const visited = new Set<string>();
+            while (cur && !visited.has(cur)) {
+              visited.add(cur);
+              const parentNode = nodeById.get(cur);
+              if (!parentNode) break;
+              if (parentNode.type === "folder" || parentNode.type === "file") {
+                next.add(parentNode.id);
+              }
+              cur = parentNode.parent;
+            }
+            return next;
+          });
+        }
+      }
+      setSelectedNodeId(nodeId);
+      setFocusRequest((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [graph]
+  );
+
   const collapseAll = useCallback(() => {
     setExpanded(new Set());
+  }, []);
+
+  const toggleConfidence = useCallback((key: CallConfidence) => {
+    setConfidenceFilter((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const toggleShowTests = useCallback(() => {
+    setShowTests((prev) => !prev);
+  }, []);
+
+  const toggleShowExternal = useCallback(() => {
+    setShowExternal((prev) => !prev);
   }, []);
 
   return {
@@ -70,9 +142,19 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     error,
     expanded,
     selectedNodeId,
+    confidenceFilter,
+    similarityThreshold,
+    showTests,
+    showExternal,
+    focusRequest,
     toggleExpand,
     selectNode,
+    focusNode,
     collapseAll,
+    toggleConfidence,
+    setSimilarityThreshold,
+    toggleShowTests,
+    toggleShowExternal,
     reloadDemo,
   };
 }

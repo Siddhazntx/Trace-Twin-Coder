@@ -1,5 +1,7 @@
+import { useMemo } from "react";
 import { Inspector } from "./components/Inspector";
 import { MapCanvas } from "./components/MapCanvas";
+import { TopBar } from "./components/TopBar";
 import { useGraphStore } from "./store";
 
 export default function App() {
@@ -9,62 +11,48 @@ export default function App() {
     error,
     expanded,
     selectedNodeId,
+    confidenceFilter,
+    similarityThreshold,
+    showTests,
+    showExternal,
+    focusRequest,
     toggleExpand,
     selectNode,
+    focusNode,
     collapseAll,
+    toggleConfidence,
+    setSimilarityThreshold,
+    toggleShowTests,
+    toggleShowExternal,
     reloadDemo,
   } = useGraphStore("sample_shop");
 
+  const filters = useMemo(
+    () => ({
+      confidenceFilter,
+      similarityThreshold,
+      showTests,
+      showExternal,
+    }),
+    [confidenceFilter, similarityThreshold, showTests, showExternal]
+  );
+
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%" }}>
-      <header
-        style={{
-          height: 48,
-          padding: "0 16px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          borderBottom: "1px solid #1e293b",
-          background: "#0f172a",
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <span style={{ fontWeight: 700, fontSize: 15, color: "#f8fafc" }}>
-            Trace-Twin-Coder
-          </span>
-          {graph && (
-            <span style={{ fontSize: 12, color: "#94a3b8" }}>
-              {graph.repo.name} · {graph.repo.stats.files} files ·{" "}
-              {graph.repo.stats.functions} functions · {graph.repo.stats.call_edges} calls ·{" "}
-              {graph.repo.stats.similar_pairs} clones
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontSize: 11, color: "#64748b" }}>
-            Double-click folder/file to expand or collapse
-          </span>
-          {expanded.size > 0 && (
-            <button
-              type="button"
-              onClick={collapseAll}
-              style={{
-                padding: "4px 10px",
-                fontSize: 12,
-                borderRadius: 6,
-                border: "1px solid #334155",
-                background: "#1e293b",
-                color: "#e2e8f0",
-                cursor: "pointer",
-              }}
-            >
-              Collapse All
-            </button>
-          )}
-        </div>
-      </header>
+      <TopBar
+        graph={graph}
+        confidenceFilter={confidenceFilter}
+        similarityThreshold={similarityThreshold}
+        showTests={showTests}
+        showExternal={showExternal}
+        expandedCount={expanded.size}
+        onToggleConfidence={toggleConfidence}
+        onSimilarityChange={setSimilarityThreshold}
+        onToggleShowTests={toggleShowTests}
+        onToggleShowExternal={toggleShowExternal}
+        onCollapseAll={collapseAll}
+        onFocusNode={focusNode}
+      />
 
       <main style={{ flex: 1, minHeight: 0, position: "relative" }}>
         {loading && (
@@ -120,6 +108,8 @@ export default function App() {
                 graph={graph}
                 expanded={expanded}
                 selectedNodeId={selectedNodeId}
+                filters={filters}
+                focusRequest={focusRequest}
                 onToggleExpand={toggleExpand}
                 onSelectNode={selectNode}
               />
@@ -128,6 +118,8 @@ export default function App() {
               <Inspector
                 graph={graph}
                 selectedNodeId={selectedNodeId}
+                confidenceFilter={confidenceFilter}
+                similarityThreshold={similarityThreshold}
                 onSelectNode={(id) => selectNode(id)}
                 onClose={() => selectNode(null)}
               />

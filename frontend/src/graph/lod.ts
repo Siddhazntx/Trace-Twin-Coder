@@ -1,3 +1,4 @@
+import type { ConfidenceFilter } from "../store";
 import type {
   CallConfidence,
   CloneType,
@@ -6,6 +7,13 @@ import type {
 } from "../types";
 
 export const MAX_VISIBLE_NODES = 300;
+
+export interface LodFilters {
+  confidenceFilter: ConfidenceFilter;
+  similarityThreshold: number;
+  showTests: boolean;
+  showExternal: boolean;
+}
 
 export interface VisibleEdge {
   id: string;
@@ -58,12 +66,19 @@ function findVisibleAncestor(
 
 export function computeLodGraph(
   payload: GraphPayload,
-  expanded: Set<string>
+  expanded: Set<string>,
+  filters: LodFilters
 ): LodResult {
   const nodeById = new Map<string, GraphNode>();
   const childrenByParent = new Map<string, GraphNode[]>();
 
   for (const node of payload.nodes) {
+    if (!filters.showTests && node.is_test) {
+      continue;
+    }
+    if (!filters.showExternal && node.type === "external") {
+      continue;
+    }
     nodeById.set(node.id, node);
     if (node.parent) {
       const list = childrenByParent.get(node.parent) ?? [];
@@ -123,24 +138,37 @@ export function computeLodGraph(
     visitFolder(folder);
   }
 
-  let warning: string | null = null;
-  let finalNodes = visibleNodes;
-  if (visibleNodes.length > MAX_VISIBLE_NODES) {
-    warning = `Showing ${MAX_VISIBLE_NODES} of ${visibleNodes.length} visible nodes. Collapse folders or files to reduce clutter.`;
-    finalNodes = visibleNodes.slice(0, MAX_VISIBLE_NODES);
+  // When showExternal is enabled, include external nodes in visibleSet so edges can target them,
+  // but only materialize external nodes that actually have a visible edge.
+  const externalCandidates = new Set<string>();
+  if (filters.showExternal) {
+    for (const node of nodeById.values()) {
+      if (node.type === "external") {
+        externalCandidates.add(node.id);
+      }
+    }
   }
 
-  const finalSet = new Set(finalNodes.map((n) => n.id));
-
-  // Aggregate real edges onto nearest visible ancestors
+  const lookupSet = new Set<string>([...visibleSet, ...externalCandidates]);
+  const referencedExternals = new Set<string>();
   const edgeBundles = new Map<string, VisibleEdge>();
 
   for (const edge of payload.edges) {
-    const srcVis = findVisibleAncestor(edge.src, finalSet, nodeById);
-    const dstVis = findVisibleAncestor(edge.dst, finalSet, nodeById);
+    if (edge.type === "calls" && !filters.confidenceFilter[edge.confidence]) {
+      continue;
+    }
+    if (edge.type === "similar" && edge.similarity < filters.similarityThreshold) {
+      continue;
+    }
+
+    const srcVis = findVisibleAncestor(edge.src, lookupSet, nodeById);
+    const dstVis = findVisibleAncestor(edge.dst, lookupSet, nodeById);
     if (!srcVis || !dstVis || srcVis === dstVis) {
       continue;
     }
+
+    if (externalCandidates.has(srcVis)) referencedExternals.add(srcVis);
+    if (externalCandidates.has(dstVis)) referencedExternals.add(dstVis);
 
     const [a, b] =
       edge.type === "similar" && srcVis > dstVis
@@ -178,6 +206,24 @@ export function computeLodGraph(
     }
   }
 
+  for (const extId of referencedExternals) {
+    const extNode = nodeById.get(extId);
+    if (extNode) {
+      addVisible(extNode);
+    }
+  }
+
+  let warning: string | null = null;
+  let finalNodes = visibleNodes;
+  let finalEdges = Array.from(edgeBundles.values());
+
+  if (visibleNodes.length > MAX_VISIBLE_NODES) {
+    warning = `Showing ${MAX_VISIBLE_NODES} of ${visibleNodes.length} visible nodes. Collapse folders or files to reduce clutter.`;
+    finalNodes = visibleNodes.slice(0, MAX_VISIBLE_NODES);
+    const keptSet = new Set(finalNodes.map((n) => n.id));
+    finalEdges = finalEdges.filter((e) => keptSet.has(e.source) && keptSet.has(e.target));
+  }
+
   const childrenCountById = new Map<string, number>();
   for (const [parentId, kids] of childrenByParent.entries()) {
     if (parentId === "dir:.") {
@@ -189,7 +235,7 @@ export function computeLodGraph(
 
   return {
     nodes: finalNodes,
-    edges: Array.from(edgeBundles.values()),
+    edges: finalEdges,
     childrenCountById,
     warning,
   };
