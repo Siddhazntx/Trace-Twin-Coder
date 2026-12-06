@@ -186,23 +186,24 @@ class AnalyzeRequest(BaseModel):
         return self
 
 
-JobStatus = Literal["queued", "running", "completed", "failed"]
+JobStatus = Literal["queued", "cloning", "indexing", "done", "error"]
 
 
 class AnalyzeResponse(BaseModel):
     """Response payload for ``POST /api/analyze``."""
 
     job_id: str
-    repo_id: str
     status: JobStatus
+    repo_id: Optional[str] = None
 
 
 class JobStatusResponse(BaseModel):
     """Response payload for ``GET /api/jobs/{job_id}``."""
 
     job_id: str
-    repo_id: str
     status: JobStatus
+    repo_id: Optional[str] = None
+    repo_url: Optional[str] = None
     stage: Optional[str] = None
     progress: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     error: Optional[str] = None
