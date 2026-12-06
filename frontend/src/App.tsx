@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { BlastPanel } from "./components/BlastPanel";
+import { CompareModal } from "./components/CompareModal";
 import { Inspector } from "./components/Inspector";
 import { MapCanvas } from "./components/MapCanvas";
 import { TopBar } from "./components/TopBar";
@@ -20,12 +21,15 @@ export default function App() {
     focusRequest,
     blastRootId,
     blastDepth,
+    compareTarget,
     toggleExpand,
     selectNode,
     focusNode,
     startBlastRadius,
     setBlastDepth,
     clearBlastRadius,
+    openCompare,
+    closeCompare,
     collapseAll,
     toggleConfidence,
     setSimilarityThreshold,
@@ -149,12 +153,24 @@ export default function App() {
                 similarityThreshold={similarityThreshold}
                 onSelectNode={(id) => selectNode(id)}
                 onStartBlastRadius={startBlastRadius}
+                onOpenCompare={openCompare}
                 onClose={() => selectNode(null)}
               />
             )}
           </div>
         )}
       </main>
+
+      {graph && compareTarget && (
+        <CompareModal
+          graph={graph}
+          leftId={compareTarget.leftId}
+          rightId={compareTarget.rightId}
+          similarity={compareTarget.similarity}
+          cloneType={compareTarget.cloneType}
+          onClose={closeCompare}
+        />
+      )}
     </div>
   );
 }

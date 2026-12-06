@@ -17,6 +17,12 @@ export interface InspectorProps {
   similarityThreshold: number;
   onSelectNode: (nodeId: string) => void;
   onStartBlastRadius: (nodeId: string) => void;
+  onOpenCompare: (
+    leftId: string,
+    rightId: string,
+    similarity: number,
+    cloneType: CloneType
+  ) => void;
   onClose: () => void;
 }
 
@@ -46,6 +52,39 @@ const CLONE_STYLES: Record<CloneType, { bg: string; fg: string }> = {
   near: { bg: "#3b0764", fg: "#d8b4fe" },
 };
 
+function buildGithubUrl(
+  repoUrl: string | null | undefined,
+  commitSha: string | null | undefined,
+  path: string | null | undefined,
+  startLine: number | null | undefined,
+  endLine: number | null | undefined
+): string | null {
+  if (!repoUrl || !commitSha || !path) return null;
+  const match = repoUrl.match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
+  if (!match) return null;
+  const [, owner, repo] = match;
+  const cleanPath = path.replace(/^\/+/, "");
+  const lineHash =
+    startLine != null
+      ? endLine != null && endLine !== startLine
+        ? `#L${startLine}-L${endLine}`
+        : `#L${startLine}`
+      : "";
+  return `https://github.com/${owner}/${repo}/blob/${commitSha}/${cleanPath}${lineHash}`;
+}
+
+function buildVsCodeUrl(
+  localRoot: string,
+  path: string,
+  startLine: number | null | undefined
+): string {
+  const normRoot = localRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const cleanPath = path.replace(/^\/+/, "");
+  const prefix = normRoot.startsWith("/") ? normRoot : `/${normRoot}`;
+  const line = startLine ?? 1;
+  return `vscode://file${prefix}/${cleanPath}:${line}:1`;
+}
+
 export function Inspector({
   graph,
   selectedNodeId,
@@ -53,6 +92,7 @@ export function Inspector({
   similarityThreshold,
   onSelectNode,
   onStartBlastRadius,
+  onOpenCompare,
   onClose,
 }: InspectorProps) {
   const nodeById = useMemo(
@@ -63,6 +103,24 @@ export function Inspector({
   const node = nodeById.get(selectedNodeId);
 
   const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+
+  const localRootKey = `twintrace:localRoot:${graph.repo.name}`;
+  const [localRoot, setLocalRoot] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(localRootKey) ?? "";
+    } catch {
+      return "";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      setLocalRoot(window.localStorage.getItem(localRootKey) ?? "");
+    } catch {
+      setLocalRoot("");
+    }
+  }, [localRootKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,6 +216,70 @@ export function Inspector({
       ? `${node.path}:${node.start_line}-${node.end_line}`
       : node.path
     : null;
+
+  const githubUrl =
+    graph.repo.source === "github"
+      ? buildGithubUrl(
+          graph.repo.url,
+          graph.repo.commit_sha,
+          node.path,
+          node.start_line,
+          node.end_line
+        )
+      : null;
+
+  const showVsCodeButton = graph.repo.source !== "github" || Boolean(localRoot);
+
+  const saveLocalRoot = (value: string) => {
+    setLocalRoot(value);
+    try {
+      if (value) {
+        window.localStorage.setItem(localRootKey, value);
+      } else {
+        window.localStorage.removeItem(localRootKey);
+      }
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
+
+  const handleOpenVsCode = () => {
+    if (!node.path) return;
+    let root = localRoot.trim();
+    if (!root) {
+      const entered = window.prompt(
+        `Enter the local folder path for "${graph.repo.name}" (e.g. D:/Trace-Twin-Coder/backend/tests/fixtures/sample_shop):`
+      );
+      if (!entered || !entered.trim()) return;
+      root = entered.trim();
+      saveLocalRoot(root);
+    }
+    window.location.href = buildVsCodeUrl(root, node.path, node.start_line);
+  };
+
+  const handleEditLocalRoot = () => {
+    const entered = window.prompt(
+      `Edit local folder path for "${graph.repo.name}":`,
+      localRoot
+    );
+    if (entered === null) return;
+    saveLocalRoot(entered.trim());
+  };
+
+  const handleCopyPath = () => {
+    if (!node.path) return;
+    const text =
+      node.start_line != null ? `${node.path}:${node.start_line}` : node.path;
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedPath(true);
+        window.setTimeout(() => setCopiedPath(false), 1500);
+      })
+      .catch(() => {
+        // Fallback ignored if clipboard unavailable
+      });
+  };
 
   return (
     <aside
@@ -259,25 +381,80 @@ export function Inspector({
           gap: 16,
         }}
       >
-        {(node.type === "function" || node.type === "method") && (
-          <button
-            type="button"
-            onClick={() => onStartBlastRadius(node.id)}
-            style={{
-              padding: "7px 12px",
-              borderRadius: 7,
-              border: "1px solid #ef4444",
-              background: "rgba(239, 68, 68, 0.14)",
-              color: "#fca5a5",
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: "pointer",
-              textAlign: "center",
-            }}
-          >
-            Show blast radius
-          </button>
-        )}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {(node.type === "function" || node.type === "method") && (
+            <button
+              type="button"
+              onClick={() => onStartBlastRadius(node.id)}
+              style={{
+                padding: "7px 12px",
+                borderRadius: 7,
+                border: "1px solid #ef4444",
+                background: "rgba(239, 68, 68, 0.14)",
+                color: "#fca5a5",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                textAlign: "center",
+              }}
+            >
+              Show blast radius
+            </button>
+          )}
+
+          {node.path && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {githubUrl && (
+                <a
+                  href={githubUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={deepLinkButtonStyle}
+                >
+                  Open in GitHub
+                </a>
+              )}
+
+              {showVsCodeButton && (
+                <button
+                  type="button"
+                  onClick={handleOpenVsCode}
+                  style={deepLinkButtonStyle}
+                >
+                  Open in VS Code
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCopyPath}
+                style={deepLinkButtonStyle}
+              >
+                {copiedPath ? "Copied!" : "Copy path"}
+              </button>
+
+              {localRoot && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleEditLocalRoot}
+                    title={`Local root: ${localRoot}`}
+                    style={subtleLinkButtonStyle}
+                  >
+                    Edit root
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => saveLocalRoot("")}
+                    style={subtleLinkButtonStyle}
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
 
         {node.signature && (
           <div
@@ -473,16 +650,23 @@ export function Inspector({
                       </span>
                       <button
                         type="button"
-                        disabled
-                        title="Compare modal coming in Step 5d"
+                        onClick={() =>
+                          onOpenCompare(
+                            node.id,
+                            sim.peerId,
+                            sim.similarity,
+                            sim.cloneType
+                          )
+                        }
                         style={{
                           padding: "2px 7px",
                           fontSize: 10,
+                          fontWeight: 600,
                           borderRadius: 4,
-                          border: "1px solid #334155",
-                          background: "#1e293b",
-                          color: "#64748b",
-                          cursor: "not-allowed",
+                          border: "1px solid #7e22ce",
+                          background: "rgba(168, 85, 247, 0.18)",
+                          color: "#e9d5ff",
+                          cursor: "pointer",
                         }}
                       >
                         Compare
@@ -554,4 +738,26 @@ const lineStyle: React.CSSProperties = {
   fontSize: 10,
   color: "#64748b",
   fontFamily: "monospace",
+};
+
+const deepLinkButtonStyle: React.CSSProperties = {
+  padding: "4px 9px",
+  fontSize: 11,
+  fontWeight: 600,
+  borderRadius: 6,
+  border: "1px solid #334155",
+  background: "#1e293b",
+  color: "#e2e8f0",
+  textDecoration: "none",
+  cursor: "pointer",
+};
+
+const subtleLinkButtonStyle: React.CSSProperties = {
+  padding: "3px 6px",
+  fontSize: 10,
+  borderRadius: 5,
+  border: "1px solid transparent",
+  background: "transparent",
+  color: "#64748b",
+  cursor: "pointer",
 };

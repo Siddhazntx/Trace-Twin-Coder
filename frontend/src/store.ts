@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadDemoGraph } from "./api";
 import type { BlastDepth } from "./graph/blast";
-import type { CallConfidence, GraphNode, GraphPayload } from "./types";
+import type { CallConfidence, CloneType, GraphNode, GraphPayload } from "./types";
 
 export type ConfidenceFilter = Record<CallConfidence, boolean>;
 
 export interface FocusRequest {
   nodeId: string;
   seq: number;
+}
+
+export interface CompareTarget {
+  leftId: string;
+  rightId: string;
+  similarity: number;
+  cloneType: CloneType;
 }
 
 export interface GraphStore {
@@ -23,12 +30,20 @@ export interface GraphStore {
   focusRequest: FocusRequest | null;
   blastRootId: string | null;
   blastDepth: BlastDepth;
+  compareTarget: CompareTarget | null;
   toggleExpand: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
   focusNode: (nodeId: string) => void;
   startBlastRadius: (nodeId: string) => void;
   setBlastDepth: (depth: BlastDepth) => void;
   clearBlastRadius: () => void;
+  openCompare: (
+    leftId: string,
+    rightId: string,
+    similarity: number,
+    cloneType: CloneType
+  ) => void;
+  closeCompare: () => void;
   collapseAll: () => void;
   toggleConfidence: (key: CallConfidence) => void;
   setSimilarityThreshold: (value: number) => void;
@@ -55,6 +70,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const [blastRootId, setBlastRootId] = useState<string | null>(null);
   const [blastDepth, setBlastDepth] = useState<BlastDepth>(2);
+  const [compareTarget, setCompareTarget] = useState<CompareTarget | null>(null);
 
   const expandAncestorsOf = useCallback(
     (nodeId: string) => {
@@ -92,6 +108,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
           setSelectedNodeId(null);
           setFocusRequest(null);
           setBlastRootId(null);
+          setCompareTarget(null);
         })
         .catch((err: unknown) => {
           const message = err instanceof Error ? err.message : "Failed to load graph";
@@ -148,6 +165,17 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     setBlastRootId(null);
   }, []);
 
+  const openCompare = useCallback(
+    (leftId: string, rightId: string, similarity: number, cloneType: CloneType) => {
+      setCompareTarget({ leftId, rightId, similarity, cloneType });
+    },
+    []
+  );
+
+  const closeCompare = useCallback(() => {
+    setCompareTarget(null);
+  }, []);
+
   const collapseAll = useCallback(() => {
     setExpanded(new Set());
   }, []);
@@ -177,12 +205,15 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     focusRequest,
     blastRootId,
     blastDepth,
+    compareTarget,
     toggleExpand,
     selectNode,
     focusNode,
     startBlastRadius,
     setBlastDepth,
     clearBlastRadius,
+    openCompare,
+    closeCompare,
     collapseAll,
     toggleConfidence,
     setSimilarityThreshold,
