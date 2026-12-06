@@ -16,6 +16,7 @@ export interface InspectorProps {
   confidenceFilter: ConfidenceFilter;
   similarityThreshold: number;
   onSelectNode: (nodeId: string) => void;
+  onStartBlastRadius: (nodeId: string) => void;
   onClose: () => void;
 }
 
@@ -51,6 +52,7 @@ export function Inspector({
   confidenceFilter,
   similarityThreshold,
   onSelectNode,
+  onStartBlastRadius,
   onClose,
 }: InspectorProps) {
   const nodeById = useMemo(
@@ -257,6 +259,26 @@ export function Inspector({
           gap: 16,
         }}
       >
+        {(node.type === "function" || node.type === "method") && (
+          <button
+            type="button"
+            onClick={() => onStartBlastRadius(node.id)}
+            style={{
+              padding: "7px 12px",
+              borderRadius: 7,
+              border: "1px solid #ef4444",
+              background: "rgba(239, 68, 68, 0.14)",
+              color: "#fca5a5",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+              textAlign: "center",
+            }}
+          >
+            Show blast radius
+          </button>
+        )}
+
         {node.signature && (
           <div
             style={{

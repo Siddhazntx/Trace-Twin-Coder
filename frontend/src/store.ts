@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadDemoGraph } from "./api";
+import type { BlastDepth } from "./graph/blast";
 import type { CallConfidence, GraphNode, GraphPayload } from "./types";
 
 export type ConfidenceFilter = Record<CallConfidence, boolean>;
@@ -20,9 +21,14 @@ export interface GraphStore {
   showTests: boolean;
   showExternal: boolean;
   focusRequest: FocusRequest | null;
+  blastRootId: string | null;
+  blastDepth: BlastDepth;
   toggleExpand: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
   focusNode: (nodeId: string) => void;
+  startBlastRadius: (nodeId: string) => void;
+  setBlastDepth: (depth: BlastDepth) => void;
+  clearBlastRadius: () => void;
   collapseAll: () => void;
   toggleConfidence: (key: CallConfidence) => void;
   setSimilarityThreshold: (value: number) => void;
@@ -47,6 +53,33 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
   const [showTests, setShowTests] = useState<boolean>(false);
   const [showExternal, setShowExternal] = useState<boolean>(false);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const [blastRootId, setBlastRootId] = useState<string | null>(null);
+  const [blastDepth, setBlastDepth] = useState<BlastDepth>(2);
+
+  const expandAncestorsOf = useCallback(
+    (nodeId: string) => {
+      if (!graph) return;
+      const nodeById = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+      const target = nodeById.get(nodeId);
+      if (!target) return;
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        let cur: string | null | undefined = target.parent;
+        const visited = new Set<string>();
+        while (cur && !visited.has(cur)) {
+          visited.add(cur);
+          const parentNode = nodeById.get(cur);
+          if (!parentNode) break;
+          if (parentNode.type === "folder" || parentNode.type === "file") {
+            next.add(parentNode.id);
+          }
+          cur = parentNode.parent;
+        }
+        return next;
+      });
+    },
+    [graph]
+  );
 
   const reloadDemo = useCallback(
     (name = initialDemo) => {
@@ -58,6 +91,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
           setExpanded(new Set());
           setSelectedNodeId(null);
           setFocusRequest(null);
+          setBlastRootId(null);
         })
         .catch((err: unknown) => {
           const message = err instanceof Error ? err.message : "Failed to load graph";
@@ -93,32 +127,26 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
 
   const focusNode = useCallback(
     (nodeId: string) => {
-      if (graph) {
-        const nodeById = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
-        const target = nodeById.get(nodeId);
-        if (target) {
-          setExpanded((prev) => {
-            const next = new Set(prev);
-            let cur: string | null | undefined = target.parent;
-            const visited = new Set<string>();
-            while (cur && !visited.has(cur)) {
-              visited.add(cur);
-              const parentNode = nodeById.get(cur);
-              if (!parentNode) break;
-              if (parentNode.type === "folder" || parentNode.type === "file") {
-                next.add(parentNode.id);
-              }
-              cur = parentNode.parent;
-            }
-            return next;
-          });
-        }
-      }
+      expandAncestorsOf(nodeId);
       setSelectedNodeId(nodeId);
       setFocusRequest((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
     },
-    [graph]
+    [expandAncestorsOf]
   );
+
+  const startBlastRadius = useCallback(
+    (nodeId: string) => {
+      expandAncestorsOf(nodeId);
+      setBlastRootId(nodeId);
+      setSelectedNodeId(nodeId);
+      setFocusRequest((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [expandAncestorsOf]
+  );
+
+  const clearBlastRadius = useCallback(() => {
+    setBlastRootId(null);
+  }, []);
 
   const collapseAll = useCallback(() => {
     setExpanded(new Set());
@@ -147,9 +175,14 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     showTests,
     showExternal,
     focusRequest,
+    blastRootId,
+    blastDepth,
     toggleExpand,
     selectNode,
     focusNode,
+    startBlastRadius,
+    setBlastDepth,
+    clearBlastRadius,
     collapseAll,
     toggleConfidence,
     setSimilarityThreshold,

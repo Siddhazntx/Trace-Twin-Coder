@@ -11,6 +11,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import { buildFlowLayout, type CodeFlowNode } from "../graph/layout";
+import type { BlastResult } from "../graph/blast";
 import { computeLodGraph, type LodFilters } from "../graph/lod";
 import type { FocusRequest } from "../store";
 import type { GraphPayload } from "../types";
@@ -24,11 +25,48 @@ const TYPE_BADGE: Record<string, { bg: string; fg: string; label: string }> = {
   external: { bg: "#3f2e18", fg: "#fcd34d", label: "EXT" },
 };
 
+function getBlastStyling(
+  blastActive: boolean | undefined,
+  blastDepth: number | undefined,
+  affectedCount: number | undefined,
+  isContainer: boolean
+): { border?: string; background?: string; opacity: number } {
+  if (!blastActive) {
+    return { opacity: 1 };
+  }
+  if (blastDepth === 0) {
+    return { border: "2px solid #ef4444", background: "rgba(239, 68, 68, 0.22)", opacity: 1 };
+  }
+  if (blastDepth === 1) {
+    return { border: "2px solid #f97316", background: "rgba(249, 115, 22, 0.20)", opacity: 1 };
+  }
+  if (blastDepth === 2) {
+    return { border: "2px solid #eab308", background: "rgba(234, 179, 8, 0.16)", opacity: 1 };
+  }
+  if (blastDepth != null && blastDepth >= 3) {
+    return { border: "2px solid #a855f7", background: "rgba(168, 85, 247, 0.18)", opacity: 1 };
+  }
+  if (affectedCount && affectedCount > 0) {
+    return {
+      border: "1.5px solid #f97316",
+      background: isContainer ? "rgba(249, 115, 22, 0.08)" : "rgba(249, 115, 22, 0.14)",
+      opacity: 1,
+    };
+  }
+  return { opacity: 0.28 };
+}
+
 function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
   const badge = TYPE_BADGE[data.nodeType] ?? TYPE_BADGE.function;
   const isExpandable =
     (data.nodeType === "folder" || data.nodeType === "file") && data.childCount > 0;
   const isContainer = data.isExpanded && data.childCount > 0;
+  const blastStyle = getBlastStyling(
+    data.blastActive,
+    data.blastDepth,
+    data.affectedCount,
+    isContainer
+  );
 
   return (
     <div
@@ -36,8 +74,13 @@ function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
         width: "100%",
         height: "100%",
         borderRadius: 10,
-        border: selected ? "2px solid #38bdf8" : "1.5px solid #334155",
-        background: isContainer ? "rgba(15, 23, 42, 0.58)" : "#0f172a",
+        border: selected
+          ? "2px solid #38bdf8"
+          : blastStyle.border ?? "1.5px solid #334155",
+        background:
+          blastStyle.background ??
+          (isContainer ? "rgba(15, 23, 42, 0.58)" : "#0f172a"),
+        opacity: blastStyle.opacity,
         color: "#e2e8f0",
         padding: "8px 10px",
         display: "flex",
@@ -89,18 +132,33 @@ function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
             {data.label}
           </span>
         </div>
-        {isExpandable && (
-          <span
-            style={{
-              fontSize: 10,
-              color: "#94a3b8",
-              flexShrink: 0,
-              fontFamily: "monospace",
-            }}
-          >
-            {data.isExpanded ? "−" : `+${data.childCount}`}
-          </span>
-        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          {data.blastActive && data.affectedCount != null && data.affectedCount > 0 && (
+            <span
+              style={{
+                fontSize: 9,
+                fontWeight: 700,
+                padding: "1px 5px",
+                borderRadius: 4,
+                background: "rgba(249, 115, 22, 0.24)",
+                color: "#fdba74",
+              }}
+            >
+              {data.affectedCount} affected
+            </span>
+          )}
+          {isExpandable && (
+            <span
+              style={{
+                fontSize: 10,
+                color: "#94a3b8",
+                fontFamily: "monospace",
+              }}
+            >
+              {data.isExpanded ? "−" : `+${data.childCount}`}
+            </span>
+          )}
+        </div>
       </div>
       {!isContainer && data.loc != null && data.loc > 0 && (
         <div style={{ fontSize: 10, color: "#64748b", marginTop: 2 }}>
@@ -124,6 +182,7 @@ export interface MapCanvasProps {
   selectedNodeId: string | null;
   filters: LodFilters;
   focusRequest: FocusRequest | null;
+  blastResult: BlastResult | null;
   onToggleExpand: (nodeId: string) => void;
   onSelectNode: (nodeId: string | null) => void;
 }
@@ -153,6 +212,7 @@ export function MapCanvas({
   selectedNodeId,
   filters,
   focusRequest,
+  blastResult,
   onToggleExpand,
   onSelectNode,
 }: MapCanvasProps) {
@@ -162,7 +222,13 @@ export function MapCanvas({
   );
 
   const { flowNodes, flowEdges } = useMemo(() => {
-    const layout = buildFlowLayout(lod.nodes, lod.edges, expanded, lod.childrenCountById);
+    const layout = buildFlowLayout(
+      lod.nodes,
+      lod.edges,
+      expanded,
+      lod.childrenCountById,
+      blastResult
+    );
     return {
       flowNodes: layout.flowNodes.map((n) => ({
         ...n,
@@ -170,7 +236,7 @@ export function MapCanvas({
       })),
       flowEdges: layout.flowEdges,
     };
-  }, [lod, expanded, selectedNodeId]);
+  }, [lod, expanded, selectedNodeId, blastResult]);
 
   const handleNodeDoubleClick: NodeMouseHandler<CodeFlowNode> = (_event, node) => {
     const type = node.data.nodeType;

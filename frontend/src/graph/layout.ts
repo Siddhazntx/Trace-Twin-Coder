@@ -1,6 +1,7 @@
 import dagre from "@dagrejs/dagre";
 import type { Edge as FlowEdge, Node as FlowNode } from "@xyflow/react";
 import type { GraphNode } from "../types";
+import type { BlastResult } from "./blast";
 import type { VisibleEdge } from "./lod";
 
 export interface CodeNodeData extends Record<string, unknown> {
@@ -11,6 +12,9 @@ export interface CodeNodeData extends Record<string, unknown> {
   isExpanded: boolean;
   childCount: number;
   isTest?: boolean;
+  blastActive?: boolean;
+  blastDepth?: number;
+  affectedCount?: number;
 }
 
 export type CodeFlowNode = FlowNode<CodeNodeData, "codeNode">;
@@ -67,7 +71,8 @@ export function buildFlowLayout(
   visibleNodes: GraphNode[],
   visibleEdges: VisibleEdge[],
   expanded: Set<string>,
-  childrenCountById: Map<string, number>
+  childrenCountById: Map<string, number>,
+  blastResult: BlastResult | null = null
 ): { flowNodes: CodeFlowNode[]; flowEdges: FlowEdge[] } {
   const visibleSet = new Set(visibleNodes.map((n) => n.id));
   const nodeById = new Map(visibleNodes.map((n) => [n.id, n]));
@@ -195,9 +200,20 @@ export function buildFlowLayout(
         isExpanded: expanded.has(node.id) || isContainer,
         childCount: childrenCountById.get(node.id) ?? 0,
         isTest: node.is_test,
+        blastActive: blastResult !== null,
+        blastDepth: blastResult?.depthByNode.get(node.id),
+        affectedCount: blastResult?.affectedCountsByAncestor.get(node.id),
       },
     };
   });
+
+  const isAffectedVisualNode = (id: string): boolean => {
+    if (!blastResult) return true;
+    return (
+      blastResult.depthByNode.has(id) ||
+      (blastResult.affectedCountsByAncestor.get(id) ?? 0) > 0
+    );
+  };
 
   const flowEdges: FlowEdge[] = visibleEdges.map((edge) => {
     let stroke = "#64748b";
@@ -218,15 +234,31 @@ export function buildFlowLayout(
       label = `${pct}% ${edge.cloneType ?? "similar"}`;
     }
 
+    const activeInBlast =
+      !blastResult ||
+      (edge.type === "calls" &&
+        isAffectedVisualNode(edge.source) &&
+        isAffectedVisualNode(edge.target));
+
     return {
       id: edge.id,
       source: edge.source,
       target: edge.target,
       label,
-      animated: edge.type === "similar",
-      style: { stroke, strokeWidth: 1.8, strokeDasharray },
-      labelStyle: { fill: "#cbd5e1", fontSize: 10, fontWeight: 500 },
-      labelBgStyle: { fill: "#0f172a", fillOpacity: 0.85 },
+      animated: edge.type === "similar" && !blastResult,
+      style: {
+        stroke,
+        strokeWidth: blastResult && activeInBlast ? 2.3 : 1.8,
+        strokeDasharray,
+        opacity: activeInBlast ? 1 : 0.16,
+      },
+      labelStyle: {
+        fill: "#cbd5e1",
+        fontSize: 10,
+        fontWeight: 500,
+        opacity: activeInBlast ? 1 : 0.2,
+      },
+      labelBgStyle: { fill: "#0f172a", fillOpacity: activeInBlast ? 0.85 : 0.25 },
     };
   });
 

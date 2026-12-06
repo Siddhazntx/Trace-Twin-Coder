@@ -1,7 +1,9 @@
 import { useMemo } from "react";
+import { BlastPanel } from "./components/BlastPanel";
 import { Inspector } from "./components/Inspector";
 import { MapCanvas } from "./components/MapCanvas";
 import { TopBar } from "./components/TopBar";
+import { computeBlastRadius } from "./graph/blast";
 import { useGraphStore } from "./store";
 
 export default function App() {
@@ -16,9 +18,14 @@ export default function App() {
     showTests,
     showExternal,
     focusRequest,
+    blastRootId,
+    blastDepth,
     toggleExpand,
     selectNode,
     focusNode,
+    startBlastRadius,
+    setBlastDepth,
+    clearBlastRadius,
     collapseAll,
     toggleConfidence,
     setSimilarityThreshold,
@@ -36,6 +43,16 @@ export default function App() {
     }),
     [confidenceFilter, similarityThreshold, showTests, showExternal]
   );
+
+  const blastResult = useMemo(() => {
+    if (!graph || !blastRootId) return null;
+    return computeBlastRadius(graph, blastRootId, blastDepth, confidenceFilter);
+  }, [graph, blastRootId, blastDepth, confidenceFilter]);
+
+  const blastRootName = useMemo(() => {
+    if (!graph || !blastRootId) return "";
+    return graph.nodes.find((n) => n.id === blastRootId)?.name ?? blastRootId;
+  }, [graph, blastRootId]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%" }}>
@@ -103,13 +120,23 @@ export default function App() {
 
         {!loading && !error && graph && (
           <div style={{ display: "flex", width: "100%", height: "100%", minHeight: 0 }}>
-            <div style={{ flex: 1, minWidth: 0, height: "100%" }}>
+            <div style={{ flex: 1, minWidth: 0, height: "100%", position: "relative" }}>
+              {blastResult && (
+                <BlastPanel
+                  rootName={blastRootName}
+                  depth={blastDepth}
+                  result={blastResult}
+                  onChangeDepth={setBlastDepth}
+                  onClear={clearBlastRadius}
+                />
+              )}
               <MapCanvas
                 graph={graph}
                 expanded={expanded}
                 selectedNodeId={selectedNodeId}
                 filters={filters}
                 focusRequest={focusRequest}
+                blastResult={blastResult}
                 onToggleExpand={toggleExpand}
                 onSelectNode={selectNode}
               />
@@ -121,6 +148,7 @@ export default function App() {
                 confidenceFilter={confidenceFilter}
                 similarityThreshold={similarityThreshold}
                 onSelectNode={(id) => selectNode(id)}
+                onStartBlastRadius={startBlastRadius}
                 onClose={() => selectNode(null)}
               />
             )}
