@@ -34,3 +34,11 @@ body,
 .react-flow__controls button:hover {
   background: #334155;
 }
+
+.shiki-preview pre.shiki {
+  margin: 0;
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+}

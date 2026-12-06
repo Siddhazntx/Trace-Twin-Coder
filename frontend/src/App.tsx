@@ -1,3 +1,4 @@
+import { Inspector } from "./components/Inspector";
 import { MapCanvas } from "./components/MapCanvas";
 import { useGraphStore } from "./store";
 
@@ -113,13 +114,25 @@ export default function App() {
         )}
 
         {!loading && !error && graph && (
-          <MapCanvas
-            graph={graph}
-            expanded={expanded}
-            selectedNodeId={selectedNodeId}
-            onToggleExpand={toggleExpand}
-            onSelectNode={selectNode}
-          />
+          <div style={{ display: "flex", width: "100%", height: "100%", minHeight: 0 }}>
+            <div style={{ flex: 1, minWidth: 0, height: "100%" }}>
+              <MapCanvas
+                graph={graph}
+                expanded={expanded}
+                selectedNodeId={selectedNodeId}
+                onToggleExpand={toggleExpand}
+                onSelectNode={selectNode}
+              />
+            </div>
+            {selectedNodeId && (
+              <Inspector
+                graph={graph}
+                selectedNodeId={selectedNodeId}
+                onSelectNode={(id) => selectNode(id)}
+                onClose={() => selectNode(null)}
+              />
+            )}
+          </div>
         )}
       </main>
     </div>
