@@ -65,7 +65,7 @@ export function SearchBox({
   };
 
   return (
-    <div ref={containerRef} style={{ position: "relative", width: 260 }}>
+    <div ref={containerRef} style={{ position: "relative", width: 205, flexShrink: 1, minWidth: 150 }}>
       <input
         type="search"
         value={query}
@@ -109,7 +109,7 @@ export function SearchBox({
             border: "1px solid #334155",
             borderRadius: 8,
             boxShadow: "0 12px 24px rgba(2, 6, 23, 0.7)",
-            zIndex: 30,
+            zIndex: 60,
           }}
         >
           {matches.length === 0 ? (

@@ -1,5 +1,9 @@
 import dagre from "@dagrejs/dagre";
-import type { Edge as FlowEdge, Node as FlowNode } from "@xyflow/react";
+import {
+  MarkerType,
+  type Edge as FlowEdge,
+  type Node as FlowNode,
+} from "@xyflow/react";
 import type { GraphNode } from "../types";
 import type { BlastResult } from "./blast";
 import type { VisibleEdge } from "./lod";
@@ -38,7 +42,7 @@ function runDagreLayout(
 ): { positions: Map<string, { x: number; y: number }>; width: number; height: number } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir, nodesep: 28, ranksep: 56, marginx: 0, marginy: 0 });
+  g.setGraph({ rankdir, nodesep: 42, ranksep: 82, marginx: 0, marginy: 0 });
 
   for (const item of items) {
     g.setNode(item.id, { width: item.width, height: item.height });
@@ -72,7 +76,8 @@ export function buildFlowLayout(
   visibleEdges: VisibleEdge[],
   expanded: Set<string>,
   childrenCountById: Map<string, number>,
-  blastResult: BlastResult | null = null
+  blastResult: BlastResult | null = null,
+  selectedNodeId: string | null = null
 ): { flowNodes: CodeFlowNode[]; flowEdges: FlowEdge[] } {
   const visibleSet = new Set(visibleNodes.map((n) => n.id));
   const nodeById = new Map(visibleNodes.map((n) => [n.id, n]));
@@ -185,6 +190,7 @@ export function buildFlowLayout(
     return {
       id: node.id,
       type: "codeNode",
+      draggable: false,
       parentId,
       extent: parentId ? "parent" : undefined,
       position: pos,
@@ -240,25 +246,58 @@ export function buildFlowLayout(
         isAffectedVisualNode(edge.source) &&
         isAffectedVisualNode(edge.target));
 
+    const isConnectedToSelected =
+      selectedNodeId != null &&
+      (edge.source === selectedNodeId || edge.target === selectedNodeId);
+
+    const hasArrow = edge.type === "calls" || edge.type === "imports";
+    const strokeWidth = isConnectedToSelected
+      ? 2.6
+      : blastResult && activeInBlast
+      ? 2.2
+      : 1.6;
+    const opacity = blastResult
+      ? activeInBlast
+        ? 1
+        : 0.16
+      : selectedNodeId
+      ? isConnectedToSelected
+        ? 1
+        : 0.45
+      : 0.9;
+
     return {
       id: edge.id,
       source: edge.source,
       target: edge.target,
+      type: "smoothstep",
+      zIndex: isConnectedToSelected ? 5 : 0,
       label,
       animated: edge.type === "similar" && !blastResult,
+      markerEnd: hasArrow
+        ? {
+            type: MarkerType.ArrowClosed,
+            width: 16,
+            height: 16,
+            color: stroke,
+          }
+        : undefined,
       style: {
         stroke,
-        strokeWidth: blastResult && activeInBlast ? 2.3 : 1.8,
+        strokeWidth,
         strokeDasharray,
-        opacity: activeInBlast ? 1 : 0.16,
+        opacity,
       },
       labelStyle: {
         fill: "#cbd5e1",
         fontSize: 10,
-        fontWeight: 500,
-        opacity: activeInBlast ? 1 : 0.2,
+        fontWeight: isConnectedToSelected ? 700 : 500,
+        opacity: blastResult ? (activeInBlast ? 1 : 0.2) : isConnectedToSelected ? 1 : 0.8,
       },
-      labelBgStyle: { fill: "#0f172a", fillOpacity: activeInBlast ? 0.85 : 0.25 },
+      labelBgStyle: {
+        fill: "#0f172a",
+        fillOpacity: blastResult ? (activeInBlast ? 0.85 : 0.25) : 0.85,
+      },
     };
   });
 

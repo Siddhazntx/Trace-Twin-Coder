@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: trace-twin-coder-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://your-frontend-domain.vercel.app

@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { checkHealth } from "./api";
 import { BlastPanel } from "./components/BlastPanel";
 import { CompareModal } from "./components/CompareModal";
 import { Inspector } from "./components/Inspector";
@@ -31,12 +32,44 @@ export default function App() {
     openCompare,
     closeCompare,
     collapseAll,
+    setLiveGraph,
     toggleConfidence,
     setSimilarityThreshold,
     toggleShowTests,
     toggleShowExternal,
     reloadDemo,
   } = useGraphStore("sample_shop");
+
+  const [showColdStartBanner, setShowColdStartBanner] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const slowTimer = window.setTimeout(() => {
+      if (active) {
+        setShowColdStartBanner(true);
+      }
+    }, 3000);
+
+    checkHealth()
+      .then(() => {
+        window.clearTimeout(slowTimer);
+        if (active) {
+          setShowColdStartBanner(false);
+        }
+      })
+      .catch(() => {
+        window.clearTimeout(slowTimer);
+        if (active) {
+          setShowColdStartBanner(true);
+        }
+      });
+
+    return () => {
+      active = false;
+      window.clearTimeout(slowTimer);
+    };
+  }, []);
 
   const filters = useMemo(
     () => ({
@@ -73,7 +106,48 @@ export default function App() {
         onToggleShowExternal={toggleShowExternal}
         onCollapseAll={collapseAll}
         onFocusNode={focusNode}
+        onSelectDemo={(name) => reloadDemo(name)}
+        onGraphLoaded={setLiveGraph}
+        onBackendSlow={() => setShowColdStartBanner(true)}
       />
+
+      {showColdStartBanner && !bannerDismissed && (
+        <div
+          role="status"
+          style={{
+            padding: "5px 14px",
+            background: "rgba(234, 179, 8, 0.12)",
+            borderBottom: "1px solid rgba(234, 179, 8, 0.35)",
+            color: "#fde047",
+            fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexShrink: 0,
+          }}
+        >
+          <span>
+            Live analysis backend may be waking up or offline — built-in static demos still work
+            immediately.
+          </span>
+          <button
+            type="button"
+            onClick={() => setBannerDismissed(true)}
+            aria-label="Dismiss backend notice"
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#fde047",
+              cursor: "pointer",
+              fontSize: 14,
+              lineHeight: 1,
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       <main style={{ flex: 1, minHeight: 0, position: "relative" }}>
         {loading && (
@@ -87,7 +161,7 @@ export default function App() {
               fontSize: 14,
             }}
           >
-            Loading sample_shop graph...
+            Loading repository graph...
           </div>
         )}
 
@@ -124,7 +198,15 @@ export default function App() {
 
         {!loading && !error && graph && (
           <div style={{ display: "flex", width: "100%", height: "100%", minHeight: 0 }}>
-            <div style={{ flex: 1, minWidth: 0, height: "100%", position: "relative" }}>
+            <div
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: "100%",
+                position: "relative",
+                overflow: "hidden",
+              }}
+            >
               {blastResult && (
                 <BlastPanel
                   rootName={blastRootName}
@@ -152,6 +234,7 @@ export default function App() {
                 confidenceFilter={confidenceFilter}
                 similarityThreshold={similarityThreshold}
                 onSelectNode={(id) => selectNode(id)}
+                onFocusNode={focusNode}
                 onStartBlastRadius={startBlastRadius}
                 onOpenCompare={openCompare}
                 onClose={() => selectNode(null)}

@@ -17,8 +17,19 @@ IGNORED_DIRS: frozenset[str] = frozenset(
         "dist",
         "__pycache__",
         "migrations",
+        ".next",
+        ".vite",
+        "coverage",
     }
 )
+
+SUPPORTED_EXTENSIONS: dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".jsx": "tsx",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+}
 
 IGNORED_PATTERNS: tuple[str, ...] = (
     "*.egg-info",
@@ -31,7 +42,7 @@ IGNORED_PATTERNS: tuple[str, ...] = (
 MAX_FILE_SIZE_BYTES: int = 300 * 1024  # 300 KB
 MAX_CODE_LINES: int = 200
 
-TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test"})
+TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__"})
 
 # Similarity / clone detection defaults
 EXACT_CLONE_THRESHOLD: float = 0.95
@@ -47,6 +58,8 @@ GENERATED_OR_VENDOR_PATTERNS: tuple[str, ...] = (
     "*_pb2.py",
     "*_pb2_grpc.py",
     "*.generated.py",
+    "*.min.js",
+    "*.bundle.js",
     "vendor/*",
     "third_party/*",
 )
@@ -65,4 +78,15 @@ def is_test_path(rel_posix_path: str) -> bool:
     if any(part in TEST_DIR_NAMES for part in parts[:-1]):
         return True
     filename = path.name
-    return fnmatch.fnmatch(filename, "test_*.py") or fnmatch.fnmatch(filename, "*_test.py")
+    return (
+        fnmatch.fnmatch(filename, "test_*.py")
+        or fnmatch.fnmatch(filename, "*_test.py")
+        or fnmatch.fnmatch(filename, "*.test.js")
+        or fnmatch.fnmatch(filename, "*.test.jsx")
+        or fnmatch.fnmatch(filename, "*.test.ts")
+        or fnmatch.fnmatch(filename, "*.test.tsx")
+        or fnmatch.fnmatch(filename, "*.spec.js")
+        or fnmatch.fnmatch(filename, "*.spec.jsx")
+        or fnmatch.fnmatch(filename, "*.spec.ts")
+        or fnmatch.fnmatch(filename, "*.spec.tsx")
+    )

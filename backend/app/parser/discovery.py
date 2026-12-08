@@ -7,21 +7,29 @@ import fnmatch
 import os
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Optional
 
-from app.config import IGNORED_DIRS, IGNORED_PATTERNS, MAX_FILE_SIZE_BYTES, is_test_path
+from app.config import (
+    IGNORED_DIRS,
+    IGNORED_PATTERNS,
+    MAX_FILE_SIZE_BYTES,
+    SUPPORTED_EXTENSIONS,
+    is_test_path,
+)
 from app.models import SkippedFile
 
 
 @dataclass(frozen=True)
 class DiscoveredFile:
-    """A validated Python source file ready for AST extraction."""
+    """A validated source file ready for AST or Tree-sitter extraction."""
 
     rel_path: str
     abs_path: Path
     source: str
-    tree: ast.Module
+    tree: Optional[ast.Module]
     loc: int
     is_test: bool
+    language: str = "python"
 
 
 @dataclass
@@ -82,12 +90,12 @@ def _is_ignored_dir(dir_name: str, rel_posix: str, gitignore_patterns: list[str]
     return _matches_gitignore(rel_posix, is_dir=True, patterns=gitignore_patterns)
 
 
-def discover_python_files(
+def discover_source_files(
     repo_root: str | Path,
     *,
     max_file_size_bytes: int = MAX_FILE_SIZE_BYTES,
 ) -> DiscoveryResult:
-    """Walk `repo_root`, collect valid `.py` files, and record skipped files."""
+    """Walk `repo_root`, collect supported source files, and record skipped files."""
     root = Path(repo_root).resolve()
     gitignore_patterns = _load_gitignore_patterns(root)
     result = DiscoveryResult()
@@ -106,7 +114,9 @@ def discover_python_files(
         dirnames[:] = kept_dirs
 
         for fname in sorted(filenames):
-            if not fname.endswith(".py"):
+            ext = Path(fname).suffix.lower()
+            language = SUPPORTED_EXTENSIONS.get(ext)
+            if language is None:
                 continue
             rel_posix = f"{rel_dir_posix}/{fname}" if rel_dir_posix else fname
             if any(fnmatch.fnmatch(fname, pat) for pat in IGNORED_PATTERNS):
@@ -134,11 +144,13 @@ def discover_python_files(
                 result.skipped.append(SkippedFile(path=rel_posix, reason="read_error"))
                 continue
 
-            try:
-                tree = ast.parse(source, filename=rel_posix)
-            except SyntaxError:
-                result.skipped.append(SkippedFile(path=rel_posix, reason="syntax_error"))
-                continue
+            tree: Optional[ast.Module] = None
+            if language == "python":
+                try:
+                    tree = ast.parse(source, filename=rel_posix)
+                except SyntaxError:
+                    result.skipped.append(SkippedFile(path=rel_posix, reason="syntax_error"))
+                    continue
 
             loc = len(source.splitlines())
             result.files.append(
@@ -149,7 +161,11 @@ def discover_python_files(
                     tree=tree,
                     loc=loc,
                     is_test=is_test_path(rel_posix),
+                    language=language,
                 )
             )
 
     return result
+
+
+discover_python_files = discover_source_files

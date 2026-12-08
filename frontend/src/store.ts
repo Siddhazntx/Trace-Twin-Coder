@@ -45,6 +45,7 @@ export interface GraphStore {
   ) => void;
   closeCompare: () => void;
   collapseAll: () => void;
+  setLiveGraph: (payload: GraphPayload) => void;
   toggleConfidence: (key: CallConfidence) => void;
   setSimilarityThreshold: (value: number) => void;
   toggleShowTests: () => void;
@@ -176,6 +177,17 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     setCompareTarget(null);
   }, []);
 
+  const setLiveGraph = useCallback((payload: GraphPayload) => {
+    setGraph(payload);
+    setError(null);
+    setLoading(false);
+    setExpanded(new Set());
+    setSelectedNodeId(null);
+    setFocusRequest(null);
+    setBlastRootId(null);
+    setCompareTarget(null);
+  }, []);
+
   const collapseAll = useCallback(() => {
     setExpanded(new Set());
   }, []);
@@ -215,6 +227,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     openCompare,
     closeCompare,
     collapseAll,
+    setLiveGraph,
     toggleConfidence,
     setSimilarityThreshold,
     toggleShowTests,

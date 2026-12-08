@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { createContext, useContext, useEffect, useMemo } from "react";
 import {
   Background,
   Controls,
@@ -56,10 +56,16 @@ function getBlastStyling(
   return { opacity: 0.28 };
 }
 
-function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
+const ExpandContext = createContext<(nodeId: string) => void>(() => {});
+
+function CodeNode({ id, data, selected }: NodeProps<CodeFlowNode>) {
+  const toggleExpand = useContext(ExpandContext);
   const badge = TYPE_BADGE[data.nodeType] ?? TYPE_BADGE.function;
   const isExpandable =
-    (data.nodeType === "folder" || data.nodeType === "file") && data.childCount > 0;
+    (data.nodeType === "folder" ||
+      data.nodeType === "file" ||
+      data.nodeType === "class") &&
+    data.childCount > 0;
   const isContainer = data.isExpanded && data.childCount > 0;
   const blastStyle = getBlastStyling(
     data.blastActive,
@@ -70,6 +76,12 @@ function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
 
   return (
     <div
+      onDoubleClick={(e) => {
+        if (isExpandable) {
+          e.stopPropagation();
+          toggleExpand(id);
+        }
+      }}
       style={{
         width: "100%",
         height: "100%",
@@ -86,6 +98,7 @@ function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
         display: "flex",
         flexDirection: "column",
         justifyContent: isContainer ? "flex-start" : "center",
+        userSelect: "none",
         boxShadow: selected
           ? "0 0 0 3px rgba(56, 189, 248, 0.25)"
           : "0 4px 12px rgba(2, 6, 23, 0.45)",
@@ -148,15 +161,27 @@ function CodeNode({ data, selected }: NodeProps<CodeFlowNode>) {
             </span>
           )}
           {isExpandable && (
-            <span
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleExpand(id);
+              }}
+              title={data.isExpanded ? "Collapse" : "Expand"}
               style={{
                 fontSize: 10,
                 color: "#94a3b8",
                 fontFamily: "monospace",
+                background: "rgba(30, 41, 59, 0.8)",
+                border: "1px solid #334155",
+                borderRadius: 4,
+                padding: "0px 5px",
+                lineHeight: "16px",
+                cursor: "pointer",
               }}
             >
               {data.isExpanded ? "−" : `+${data.childCount}`}
-            </span>
+            </button>
           )}
         </div>
       </div>
@@ -227,7 +252,8 @@ export function MapCanvas({
       lod.edges,
       expanded,
       lod.childrenCountById,
-      blastResult
+      blastResult,
+      selectedNodeId
     );
     return {
       flowNodes: layout.flowNodes.map((n) => ({
@@ -240,7 +266,10 @@ export function MapCanvas({
 
   const handleNodeDoubleClick: NodeMouseHandler<CodeFlowNode> = (_event, node) => {
     const type = node.data.nodeType;
-    if (type === "folder" || type === "file") {
+    if (
+      (type === "folder" || type === "file" || type === "class") &&
+      node.data.childCount > 0
+    ) {
       onToggleExpand(node.id);
     }
   };
@@ -260,7 +289,7 @@ export function MapCanvas({
           color: "#94a3b8",
         }}
       >
-        No Python files or folders found in this repository graph.
+        No supported source files found in this repository graph.
       </div>
     );
   }
@@ -286,27 +315,35 @@ export function MapCanvas({
           {lod.warning}
         </div>
       )}
-      <ReactFlow
-        nodes={flowNodes}
-        edges={flowEdges}
-        nodeTypes={nodeTypes}
-        onNodeClick={handleNodeClick}
-        onNodeDoubleClick={handleNodeDoubleClick}
-        onPaneClick={() => onSelectNode(null)}
-        fitView
-        fitViewOptions={{ padding: 0.2 }}
-        minZoom={0.15}
-        maxZoom={2}
-      >
-        <Background color="#1e293b" gap={20} />
-        <Controls />
-        <MiniMap
-          nodeColor="#334155"
-          maskColor="rgba(2, 6, 23, 0.7)"
-          style={{ background: "#0f172a", border: "1px solid #334155" }}
-        />
-        <FocusController focusRequest={focusRequest} />
-      </ReactFlow>
+      <ExpandContext.Provider value={onToggleExpand}>
+        <ReactFlow
+          style={{ width: "100%", height: "100%" }}
+          nodes={flowNodes}
+          edges={flowEdges}
+          nodeTypes={nodeTypes}
+          panOnDrag
+          zoomOnScroll
+          panOnScroll={false}
+          zoomOnDoubleClick={false}
+          nodesDraggable={false}
+          onNodeClick={handleNodeClick}
+          onNodeDoubleClick={handleNodeDoubleClick}
+          onPaneClick={() => onSelectNode(null)}
+          fitView
+          fitViewOptions={{ padding: 0.2 }}
+          minZoom={0.15}
+          maxZoom={2}
+        >
+          <Background color="#1e293b" gap={20} />
+          <Controls showInteractive={false} />
+          <MiniMap
+            nodeColor="#334155"
+            maskColor="rgba(2, 6, 23, 0.7)"
+            style={{ background: "#0f172a", border: "1px solid #334155" }}
+          />
+          <FocusController focusRequest={focusRequest} />
+        </ReactFlow>
+      </ExpandContext.Provider>
     </div>
   );
 }

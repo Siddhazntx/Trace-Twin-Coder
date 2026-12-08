@@ -1,5 +1,6 @@
 import type { ConfidenceFilter } from "../store";
 import type { CallConfidence, GraphPayload } from "../types";
+import { RepoPicker } from "./RepoPicker";
 import { SearchBox } from "./SearchBox";
 
 export interface TopBarProps {
@@ -15,6 +16,9 @@ export interface TopBarProps {
   onToggleShowExternal: () => void;
   onCollapseAll: () => void;
   onFocusNode: (nodeId: string) => void;
+  onSelectDemo: (name: string) => void;
+  onGraphLoaded: (payload: GraphPayload) => void;
+  onBackendSlow: () => void;
 }
 
 const CONFIDENCE_OPTIONS: Array<{ key: CallConfidence; color: string }> = [
@@ -36,34 +40,46 @@ export function TopBar({
   onToggleShowExternal,
   onCollapseAll,
   onFocusNode,
+  onSelectDemo,
+  onGraphLoaded,
+  onBackendSlow,
 }: TopBarProps) {
   return (
     <header
       style={{
-        minHeight: 52,
-        padding: "6px 14px",
+        minHeight: 46,
+        padding: "5px 10px",
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
         flexWrap: "wrap",
-        gap: 10,
+        gap: 6,
         borderBottom: "1px solid #1e293b",
         background: "#0f172a",
+        position: "relative",
+        zIndex: 40,
         flexShrink: 0,
       }}
     >
-      {/* Left: Title + repo summary + Search */}
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-          <span style={{ fontWeight: 700, fontSize: 15, color: "#f8fafc" }}>
-            Trace-Twin-Coder
+      {/* Left: Title + RepoPicker + repo summary + Search */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+        <span style={{ fontWeight: 700, fontSize: 15, color: "#f8fafc" }}>
+          Trace-Twin-Coder
+        </span>
+
+        <RepoPicker
+          currentRepoName={graph?.repo.name ?? null}
+          currentSource={graph?.repo.source ?? null}
+          onSelectDemo={onSelectDemo}
+          onGraphLoaded={onGraphLoaded}
+          onBackendSlow={onBackendSlow}
+        />
+
+        {graph && (
+          <span style={{ fontSize: 11, color: "#94a3b8" }}>
+            {graph.repo.stats.files}f · {graph.repo.stats.functions}fn
           </span>
-          {graph && (
-            <span style={{ fontSize: 11, color: "#94a3b8" }}>
-              {graph.repo.name} · {graph.repo.stats.files}f · {graph.repo.stats.functions}fn
-            </span>
-          )}
-        </div>
+        )}
 
         {graph && (
           <SearchBox
@@ -76,7 +92,7 @@ export function TopBar({
       </div>
 
       {/* Right: Filters + Collapse All */}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", minWidth: 0 }}>
         {/* Confidence toggles */}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
           <span style={{ fontSize: 11, color: "#64748b", marginRight: 2 }}>Calls:</span>

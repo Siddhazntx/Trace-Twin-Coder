@@ -163,6 +163,56 @@ def normalize_function_tokens(code: str) -> Optional[list[str]]:
     return tokens
 
 
+def normalize_js_ts_tokens(code: str, language: str) -> Optional[list[str]]:
+    """Normalize a JS/JSX/TS/TSX function snippet using Tree-sitter leaf nodes."""
+    from app.parser.js_ts_extract import get_ts_parser
+
+    dedented = textwrap.dedent(code)
+    non_empty_lines = [
+        ln for ln in dedented.splitlines()[1:] if ln.strip() and not ln.strip().startswith("//")
+    ]
+    if len(non_empty_lines) < MIN_CLONE_BODY_LINES:
+        return None
+
+    src_bytes = dedented.encode("utf-8")
+    parser = get_ts_parser(language)
+    tree = parser.parse(src_bytes)  # type: ignore[attr-defined]
+    tokens: list[str] = []
+
+    def walk_leaves(node) -> None:
+        ntype = node.type
+        if ntype in ("comment", "type_annotation"):
+            return
+        if ntype in ("string", "template_string"):
+            tokens.append("STR")
+            return
+        if ntype == "number":
+            tokens.append("NUM")
+            return
+        if ntype in (
+            "identifier",
+            "property_identifier",
+            "shorthand_property_identifier",
+            "type_identifier",
+        ):
+            tokens.append("ID")
+            return
+        if node.child_count == 0:
+            text = src_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace").strip()
+            if text:
+                tokens.append(text)
+            return
+        for child in node.children:
+            walk_leaves(child)
+
+    walk_leaves(tree.root_node)
+    while tokens and tokens[0] in ("export", "default"):
+        tokens.pop(0)
+    if len(tokens) < MIN_CLONE_TOKENS:
+        return None
+    return tokens
+
+
 def _make_shingles(tokens: list[str], k: int) -> set[tuple[str, ...]]:
     if len(tokens) < k:
         return {tuple(tokens)}
@@ -187,7 +237,10 @@ def detect_clones(
                 continue
             if _is_dunder(sym.name):
                 continue
-            norm_tokens = normalize_function_tokens(sym.code)
+            if ef.file.language == "python":
+                norm_tokens = normalize_function_tokens(sym.code)
+            else:
+                norm_tokens = normalize_js_ts_tokens(sym.code, ef.file.language)
             if norm_tokens is not None:
                 candidates.append((sym, norm_tokens))
 

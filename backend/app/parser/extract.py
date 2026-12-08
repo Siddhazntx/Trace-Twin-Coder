@@ -291,6 +291,12 @@ class _FileExtractor(ast.NodeVisitor):
 
 def extract_file(discovered: DiscoveredFile) -> ExtractedFile:
     """Extract imports, classes, functions, methods, and call sites from a file."""
+    if discovered.language != "python":
+        from app.parser.js_ts_extract import extract_js_ts_file
+
+        return extract_js_ts_file(discovered)
+
+    assert discovered.tree is not None
     visitor = _FileExtractor(discovered)
     visitor.visit(discovered.tree)
     return ExtractedFile(

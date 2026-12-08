@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import posixpath
 import sys
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -12,6 +13,117 @@ from app.models import CallsEdge, GraphNode, ImportsEdge, UnresolvedCall
 from app.parser.extract import CallSite, ExtractedFile, ExtractedSymbol, ImportSpec
 
 BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+
+JS_TS_BUILTINS: frozenset[str] = frozenset(
+    {
+        "Array",
+        "Boolean",
+        "Date",
+        "Error",
+        "JSON",
+        "Map",
+        "Math",
+        "Number",
+        "Object",
+        "Promise",
+        "RegExp",
+        "Set",
+        "String",
+        "Symbol",
+        "alert",
+        "clearInterval",
+        "clearTimeout",
+        "confirm",
+        "console",
+        "decodeURIComponent",
+        "document",
+        "encodeURIComponent",
+        "fetch",
+        "isFinite",
+        "isNaN",
+        "localStorage",
+        "navigator",
+        "parseFloat",
+        "parseInt",
+        "sessionStorage",
+        "setInterval",
+        "setTimeout",
+        "window",
+    }
+)
+
+JS_TS_BUILTIN_METHODS: frozenset[str] = frozenset(
+    {
+        "addEventListener",
+        "assign",
+        "blur",
+        "catch",
+        "concat",
+        "debug",
+        "endsWith",
+        "entries",
+        "error",
+        "every",
+        "filter",
+        "finally",
+        "find",
+        "findIndex",
+        "flat",
+        "flatMap",
+        "focus",
+        "forEach",
+        "hasOwnProperty",
+        "includes",
+        "indexOf",
+        "info",
+        "join",
+        "keys",
+        "log",
+        "map",
+        "match",
+        "parse",
+        "pop",
+        "preventDefault",
+        "push",
+        "reduce",
+        "reject",
+        "removeEventListener",
+        "replace",
+        "resolve",
+        "reverse",
+        "shift",
+        "slice",
+        "some",
+        "sort",
+        "splice",
+        "split",
+        "startsWith",
+        "stopPropagation",
+        "stringify",
+        "then",
+        "toFixed",
+        "toLowerCase",
+        "toString",
+        "toUpperCase",
+        "trim",
+        "unshift",
+        "valueOf",
+        "values",
+        "warn",
+    }
+)
+
+_JS_TS_RESOLVE_EXTS: tuple[str, ...] = (
+    "",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    "/index.ts",
+    "/index.tsx",
+    "/index.js",
+    "/index.jsx",
+)
 
 # Common builtin container/string methods ignored on untyped receivers
 BUILTIN_METHOD_NAMES: frozenset[str] = frozenset(
@@ -115,6 +227,22 @@ def _resolve_relative_module(file_path: str, level: int, module: Optional[str]) 
     return ".".join(base_parts)
 
 
+def _resolve_js_ts_relative(
+    from_file: str, specifier: str, known_files: set[str]
+) -> Optional[str]:
+    """Resolve a relative JS/TS import specifier to a repo-relative file path."""
+    parent_dir = PurePosixPath(from_file).parent.as_posix()
+    joined = specifier if parent_dir == "." else f"{parent_dir}/{specifier}"
+    normalized = posixpath.normpath(joined)
+    if normalized.startswith("../") or normalized == "..":
+        return None
+    for suffix in _JS_TS_RESOLVE_EXTS:
+        candidate = f"{normalized}{suffix}"
+        if candidate in known_files:
+            return candidate
+    return None
+
+
 class _RepoResolver:
     def __init__(self, extracted_files: list[ExtractedFile]) -> None:
         self.files = extracted_files
@@ -126,6 +254,7 @@ class _RepoResolver:
         self.symbols_by_file_qname: dict[tuple[str, str], ExtractedSymbol] = {}
         self.classes_by_file_name: dict[tuple[str, str], ExtractedSymbol] = {}
         self.methods_by_name: dict[str, list[ExtractedSymbol]] = {}
+        self.functions_by_name: dict[str, list[ExtractedSymbol]] = {}
         self.file_has_wildcard: dict[str, bool] = {}
         self.file_bindings: dict[str, dict[str, _ResolvedBinding]] = {}
 
@@ -141,6 +270,8 @@ class _RepoResolver:
                     self.classes_by_file_name.setdefault((ef.file.rel_path, sym.name), sym)
                 if sym.type == "method":
                     self.methods_by_name.setdefault(sym.name, []).append(sym)
+                elif sym.type == "function":
+                    self.functions_by_name.setdefault(sym.name, []).append(sym)
 
     def _ensure_external_node(self, dotted_name: str) -> str:
         ext_id = f"ext::{dotted_name}"
@@ -161,7 +292,12 @@ class _RepoResolver:
         return init_sym.id if init_sym is not None else cls_sym.id
 
     def _resolve_imports(self) -> None:
+        known_files = set(self.file_by_path.keys())
         for ef in self.files:
+            if ef.file.language != "python":
+                self._resolve_js_ts_imports(ef, known_files)
+                continue
+
             file_path = ef.file.rel_path
             bindings: dict[str, _ResolvedBinding] = {}
             has_wildcard = False
@@ -242,6 +378,52 @@ class _RepoResolver:
             self.file_has_wildcard[file_path] = has_wildcard
             self.file_bindings[file_path] = bindings
 
+    def _resolve_js_ts_imports(self, ef: ExtractedFile, known_files: set[str]) -> None:
+        file_path = ef.file.rel_path
+        bindings: dict[str, _ResolvedBinding] = {}
+        emitted_edges: set[tuple[str, int]] = set()
+
+        for imp in ef.imports:
+            spec = imp.module or ""
+            if not spec:
+                continue
+
+            if spec.startswith("."):
+                target_file = _resolve_js_ts_relative(file_path, spec, known_files)
+                if target_file is not None:
+                    if (target_file, imp.line) not in emitted_edges:
+                        emitted_edges.add((target_file, imp.line))
+                        self.result.import_edges.append(
+                            ImportsEdge(src=file_path, dst=target_file, line=imp.line)
+                        )
+                    bind_name = imp.alias or imp.name
+                    if bind_name:
+                        sym = None
+                        if imp.name and imp.name != "default":
+                            sym = self.symbols_by_file_qname.get((target_file, imp.name))
+                        elif imp.name == "default":
+                            sym = self.symbols_by_file_qname.get((target_file, bind_name))
+                        if sym is not None:
+                            bindings[bind_name] = _ResolvedBinding("local_symbol", sym.id)
+                        else:
+                            bindings[bind_name] = _ResolvedBinding("local_module", target_file)
+                continue
+
+            # Package / external import (e.g. "react", "express", "@scope/pkg")
+            ext_id = self._ensure_external_node(spec)
+            if (ext_id, imp.line) not in emitted_edges:
+                emitted_edges.add((ext_id, imp.line))
+                self.result.import_edges.append(
+                    ImportsEdge(src=file_path, dst=ext_id, line=imp.line)
+                )
+            bind_name = imp.alias or imp.name
+            if bind_name:
+                target_ext = f"{spec}.{imp.name}" if imp.name and imp.name != "default" else spec
+                bindings[bind_name] = _ResolvedBinding("external", target_ext)
+
+        self.file_has_wildcard[file_path] = False
+        self.file_bindings[file_path] = bindings
+
     def _resolve_type_to_class(self, file_path: str, type_name: str) -> Optional[ExtractedSymbol]:
         """Resolve a class name (e.g. `Product` or `models.product.Product`) to a Class symbol."""
         short = type_name.split(".")[-1]
@@ -264,7 +446,152 @@ class _RepoResolver:
                 if sym.type not in ("function", "method"):
                     continue
                 for call in sym.calls:
-                    self._resolve_single_call(sym, call, bindings)
+                    if ef.file.language != "python":
+                        self._resolve_js_ts_call(sym, call, bindings)
+                    else:
+                        self._resolve_single_call(sym, call, bindings)
+
+    def _resolve_js_ts_call(
+        self,
+        caller: ExtractedSymbol,
+        call: CallSite,
+        bindings: dict[str, _ResolvedBinding],
+    ) -> None:
+        file_path = caller.file_path
+
+        if call.is_dynamic or not call.attr_chain:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="dynamic_call",
+                )
+            )
+            return
+
+        chain = call.attr_chain
+
+        # 1. Bare identifier call: `foo(...)`
+        if len(chain) == 1:
+            name = chain[0]
+            if name in JS_TS_BUILTINS:
+                return
+
+            nested = self.symbols_by_file_qname.get((file_path, f"{caller.qualified_name}.{name}"))
+            if nested is not None:
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=nested.id, confidence="certain", line=call.line)
+                )
+                return
+
+            local_sym = self.symbols_by_file_qname.get((file_path, name))
+            if local_sym is not None:
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=local_sym.id, confidence="certain", line=call.line)
+                )
+                return
+
+            binding = bindings.get(name)
+            if binding is not None:
+                if binding.kind == "local_symbol":
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=binding.target, confidence="certain", line=call.line)
+                    )
+                    return
+                if binding.kind == "local_module":
+                    sym = self.symbols_by_file_qname.get((binding.target, name))
+                    if sym is not None:
+                        self.result.call_edges.append(
+                            CallsEdge(src=caller.id, dst=sym.id, confidence="certain", line=call.line)
+                        )
+                        return
+                if binding.kind == "external":
+                    ext_id = self._ensure_external_node(binding.target)
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=ext_id, confidence="certain", line=call.line)
+                    )
+                    return
+
+            # Unique function name across repo -> `likely`
+            fn_matches = self.functions_by_name.get(name, [])
+            if len(fn_matches) == 1:
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=fn_matches[0].id, confidence="likely", line=call.line)
+                )
+                return
+
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
+            return
+
+        # 2. Member call: `obj.method(...)`
+        receiver = chain[0]
+        method_name = chain[-1]
+
+        if receiver in JS_TS_BUILTINS:
+            return
+
+        if receiver == "this" and len(chain) == 2 and caller.type == "method":
+            enclosing_class = self.symbol_by_id.get(caller.parent)
+            if enclosing_class is not None:
+                target_method = self.symbols_by_file_qname.get(
+                    (file_path, f"{enclosing_class.qualified_name}.{method_name}")
+                )
+                if target_method is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=target_method.id, confidence="certain", line=call.line)
+                    )
+                    return
+
+        binding = bindings.get(receiver)
+        if binding is not None:
+            if binding.kind == "local_module" and len(chain) == 2:
+                target_sym = self.symbols_by_file_qname.get((binding.target, method_name))
+                if target_sym is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=target_sym.id, confidence="certain", line=call.line)
+                    )
+                    return
+            if binding.kind == "external":
+                ext_id = self._ensure_external_node(f"{binding.target}.{'.'.join(chain[1:])}")
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=ext_id, confidence="certain", line=call.line)
+                )
+                return
+
+        if method_name in JS_TS_BUILTIN_METHODS:
+            return
+
+        candidates = self.methods_by_name.get(method_name, [])
+        if len(candidates) == 1:
+            self.result.call_edges.append(
+                CallsEdge(src=caller.id, dst=candidates[0].id, confidence="possible", line=call.line)
+            )
+        elif len(candidates) > 1:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="ambiguous_attribute",
+                )
+            )
+        else:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
 
     def _resolve_single_call(
         self,
