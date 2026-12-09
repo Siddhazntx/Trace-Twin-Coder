@@ -20,15 +20,36 @@ IGNORED_DIRS: frozenset[str] = frozenset(
         ".next",
         ".vite",
         "coverage",
+        "target",
+        "vendor",
+        "bin",
+        "obj",
+        "out",
+        ".gradle",
+        ".mvn",
     }
 )
 
 SUPPORTED_EXTENSIONS: dict[str, str] = {
     ".py": "python",
     ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
     ".jsx": "tsx",
     ".ts": "typescript",
     ".tsx": "tsx",
+    ".java": "java",
+    ".go": "go",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".h": "cpp",
+    ".c": "c",
+    ".cs": "c_sharp",
+    ".rs": "rust",
+    ".php": "php",
+    ".rb": "ruby",
 }
 
 IGNORED_PATTERNS: tuple[str, ...] = (
@@ -89,4 +110,9 @@ def is_test_path(rel_posix_path: str) -> bool:
         or fnmatch.fnmatch(filename, "*.spec.jsx")
         or fnmatch.fnmatch(filename, "*.spec.ts")
         or fnmatch.fnmatch(filename, "*.spec.tsx")
+        or fnmatch.fnmatch(filename, "*_test.go")
+        or fnmatch.fnmatch(filename, "*Test.java")
+        or fnmatch.fnmatch(filename, "*Tests.cs")
+        or fnmatch.fnmatch(filename, "*_spec.rb")
+        or fnmatch.fnmatch(filename, "*_test.rb")
     )

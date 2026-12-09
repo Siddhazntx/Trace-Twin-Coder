@@ -16,6 +16,9 @@ export interface CodeNodeData extends Record<string, unknown> {
   isExpanded: boolean;
   childCount: number;
   isTest?: boolean;
+  callerCount?: number;
+  calleeCount?: number;
+  selectionDimmed?: boolean;
   blastActive?: boolean;
   blastDepth?: number;
   affectedCount?: number;
@@ -77,7 +80,8 @@ export function buildFlowLayout(
   expanded: Set<string>,
   childrenCountById: Map<string, number>,
   blastResult: BlastResult | null = null,
-  selectedNodeId: string | null = null
+  selectedNodeId: string | null = null,
+  symbolCallCounts?: Map<string, { callers: number; callees: number }>
 ): { flowNodes: CodeFlowNode[]; flowEdges: FlowEdge[] } {
   const visibleSet = new Set(visibleNodes.map((n) => n.id));
   const nodeById = new Map(visibleNodes.map((n) => [n.id, n]));
@@ -167,6 +171,27 @@ export function buildFlowLayout(
     relPosById.set(id, pos);
   }
 
+  // Highlight directly connected nodes when a node is selected outside Blast Radius mode
+  const connectedToSelected = new Set<string>();
+  if (selectedNodeId && !blastResult) {
+    const addWithAncestors = (id: string) => {
+      let cur: string | null | undefined = id;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        connectedToSelected.add(cur);
+        cur = nodeById.get(cur)?.parent;
+      }
+    };
+    addWithAncestors(selectedNodeId);
+    for (const e of visibleEdges) {
+      if (e.source === selectedNodeId || e.target === selectedNodeId) {
+        addWithAncestors(e.source);
+        addWithAncestors(e.target);
+      }
+    }
+  }
+
   // Emit parent nodes before child nodes (required by React Flow)
   const orderedNodes: GraphNode[] = [];
   const emitOrder = (node: GraphNode) => {
@@ -186,6 +211,9 @@ export function buildFlowLayout(
     const pos = relPosById.get(node.id) ?? { x: 0, y: 0 };
     const parentId =
       node.parent && visibleSet.has(node.parent) ? node.parent : undefined;
+    const counts = symbolCallCounts?.get(node.id);
+    const selectionDimmed =
+      Boolean(selectedNodeId && !blastResult && !connectedToSelected.has(node.id));
 
     return {
       id: node.id,
@@ -206,6 +234,9 @@ export function buildFlowLayout(
         isExpanded: expanded.has(node.id) || isContainer,
         childCount: childrenCountById.get(node.id) ?? 0,
         isTest: node.is_test,
+        callerCount: counts?.callers,
+        calleeCount: counts?.callees,
+        selectionDimmed,
         blastActive: blastResult !== null,
         blastDepth: blastResult?.depthByNode.get(node.id),
         affectedCount: blastResult?.affectedCountsByAncestor.get(node.id),
@@ -240,10 +271,16 @@ export function buildFlowLayout(
       label = `${pct}% ${edge.cloneType ?? "similar"}`;
     }
 
+    const isAffectedCallerSource = (id: string): boolean => {
+      if (!blastResult) return true;
+      const d = blastResult.depthByNode.get(id);
+      return (d != null && d >= 1) || (blastResult.affectedCountsByAncestor.get(id) ?? 0) > 0;
+    };
+
     const activeInBlast =
       !blastResult ||
       (edge.type === "calls" &&
-        isAffectedVisualNode(edge.source) &&
+        isAffectedCallerSource(edge.source) &&
         isAffectedVisualNode(edge.target));
 
     const isConnectedToSelected =
@@ -259,7 +296,7 @@ export function buildFlowLayout(
     const opacity = blastResult
       ? activeInBlast
         ? 1
-        : 0.16
+        : 0.12
       : selectedNodeId
       ? isConnectedToSelected
         ? 1
@@ -292,11 +329,11 @@ export function buildFlowLayout(
         fill: "#cbd5e1",
         fontSize: 10,
         fontWeight: isConnectedToSelected ? 700 : 500,
-        opacity: blastResult ? (activeInBlast ? 1 : 0.2) : isConnectedToSelected ? 1 : 0.8,
+        opacity: blastResult ? (activeInBlast ? 1 : 0.12) : isConnectedToSelected ? 1 : 0.8,
       },
       labelBgStyle: {
         fill: "#0f172a",
-        fillOpacity: blastResult ? (activeInBlast ? 0.85 : 0.25) : 0.85,
+        fillOpacity: blastResult ? (activeInBlast ? 0.85 : 0.18) : 0.85,
       },
     };
   });

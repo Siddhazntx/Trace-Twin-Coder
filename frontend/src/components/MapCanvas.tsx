@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
   Background,
   Controls,
@@ -53,7 +53,7 @@ function getBlastStyling(
       opacity: 1,
     };
   }
-  return { opacity: 0.28 };
+  return { opacity: 0.32 };
 }
 
 const ExpandContext = createContext<(nodeId: string) => void>(() => {});
@@ -92,7 +92,11 @@ function CodeNode({ id, data, selected }: NodeProps<CodeFlowNode>) {
         background:
           blastStyle.background ??
           (isContainer ? "rgba(15, 23, 42, 0.58)" : "#0f172a"),
-        opacity: blastStyle.opacity,
+        opacity: data.blastActive
+          ? blastStyle.opacity
+          : data.selectionDimmed
+          ? 0.45
+          : 1,
         color: "#e2e8f0",
         padding: "8px 10px",
         display: "flex",
@@ -163,12 +167,18 @@ function CodeNode({ id, data, selected }: NodeProps<CodeFlowNode>) {
           {isExpandable && (
             <button
               type="button"
+              className="nodrag nopan relative z-10 pointer-events-auto"
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 toggleExpand(id);
               }}
               title={data.isExpanded ? "Collapse" : "Expand"}
               style={{
+                position: "relative",
+                zIndex: 10,
+                pointerEvents: "auto",
                 fontSize: 10,
                 color: "#94a3b8",
                 fontFamily: "monospace",
@@ -185,10 +195,26 @@ function CodeNode({ id, data, selected }: NodeProps<CodeFlowNode>) {
           )}
         </div>
       </div>
-      {!isContainer && data.loc != null && data.loc > 0 && (
-        <div style={{ fontSize: 10, color: "#64748b", marginTop: 2 }}>
-          {data.loc} LOC
+      {!isContainer && (data.nodeType === "function" || data.nodeType === "method") ? (
+        <div style={{ fontSize: 10, color: "#64748b", marginTop: 2, display: "flex", gap: 4 }}>
+          {data.loc != null && <span>{data.loc} LOC</span>}
+          {data.loc != null && <span>·</span>}
+          <span style={{ color: (data.callerCount ?? 0) > 0 ? "#86efac" : "#64748b" }}>
+            {data.callerCount ?? 0} {(data.callerCount ?? 0) === 1 ? "caller" : "callers"}
+          </span>
+          <span>·</span>
+          <span>
+            {data.calleeCount ?? 0} {(data.calleeCount ?? 0) === 1 ? "call" : "calls"}
+          </span>
         </div>
+      ) : (
+        !isContainer &&
+        data.loc != null &&
+        data.loc > 0 && (
+          <div style={{ fontSize: 10, color: "#64748b", marginTop: 2 }}>
+            {data.loc} LOC
+          </div>
+        )
       )}
       <Handle
         type="source"
@@ -241,10 +267,28 @@ export function MapCanvas({
   onToggleExpand,
   onSelectNode,
 }: MapCanvasProps) {
+  const [showMiniMap, setShowMiniMap] = useState(false);
+
   const lod = useMemo(
     () => computeLodGraph(graph, expanded, filters),
     [graph, expanded, filters]
   );
+
+  const symbolCallCounts = useMemo(() => {
+    const counts = new Map<string, { callers: number; callees: number }>();
+    for (const edge of graph.edges) {
+      if (edge.type !== "calls") continue;
+      if (!filters.confidenceFilter[edge.confidence]) continue;
+      const srcEntry = counts.get(edge.src) ?? { callers: 0, callees: 0 };
+      srcEntry.callees += 1;
+      counts.set(edge.src, srcEntry);
+
+      const dstEntry = counts.get(edge.dst) ?? { callers: 0, callees: 0 };
+      dstEntry.callers += 1;
+      counts.set(edge.dst, dstEntry);
+    }
+    return counts;
+  }, [graph.edges, filters.confidenceFilter]);
 
   const { flowNodes, flowEdges } = useMemo(() => {
     const layout = buildFlowLayout(
@@ -253,7 +297,8 @@ export function MapCanvas({
       expanded,
       lod.childrenCountById,
       blastResult,
-      selectedNodeId
+      selectedNodeId,
+      symbolCallCounts
     );
     return {
       flowNodes: layout.flowNodes.map((n) => ({
@@ -262,7 +307,7 @@ export function MapCanvas({
       })),
       flowEdges: layout.flowEdges,
     };
-  }, [lod, expanded, selectedNodeId, blastResult]);
+  }, [lod, expanded, selectedNodeId, blastResult, symbolCallCounts]);
 
   const handleNodeDoubleClick: NodeMouseHandler<CodeFlowNode> = (_event, node) => {
     const type = node.data.nodeType;
@@ -315,6 +360,40 @@ export function MapCanvas({
           {lod.warning}
         </div>
       )}
+      {selectedNodeId && !blastResult && !lod.warning && (
+        <div
+          style={{
+            position: "absolute",
+            top: 12,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 10,
+            background: "rgba(15, 23, 42, 0.9)",
+            color: "#cbd5e1",
+            border: "1px solid #334155",
+            borderRadius: 999,
+            padding: "4px 12px",
+            fontSize: 11,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            pointerEvents: "none",
+          }}
+        >
+          <span>
+            <strong style={{ color: "#22c55e" }}>Green</strong>/
+            <strong style={{ color: "#eab308" }}>Amber</strong> = Calls
+          </span>
+          <span>·</span>
+          <span>
+            <strong style={{ color: "#38bdf8" }}>Blue</strong> = Imports
+          </span>
+          <span>·</span>
+          <span>
+            <strong style={{ color: "#c084fc" }}>Purple</strong> = Similar
+          </span>
+        </div>
+      )}
       <ExpandContext.Provider value={onToggleExpand}>
         <ReactFlow
           style={{ width: "100%", height: "100%" }}
@@ -336,11 +415,35 @@ export function MapCanvas({
         >
           <Background color="#1e293b" gap={20} />
           <Controls showInteractive={false} />
-          <MiniMap
-            nodeColor="#334155"
-            maskColor="rgba(2, 6, 23, 0.7)"
-            style={{ background: "#0f172a", border: "1px solid #334155" }}
-          />
+          <button
+            type="button"
+            onClick={() => setShowMiniMap((v) => !v)}
+            aria-pressed={showMiniMap}
+            title={showMiniMap ? "Hide minimap" : "Show minimap"}
+            style={{
+              position: "absolute",
+              left: 52,
+              bottom: 16,
+              zIndex: 10,
+              padding: "4px 8px",
+              fontSize: 11,
+              fontWeight: 600,
+              borderRadius: 6,
+              border: `1px solid ${showMiniMap ? "#38bdf8" : "#334155"}`,
+              background: showMiniMap ? "rgba(56, 189, 248, 0.16)" : "#1e293b",
+              color: showMiniMap ? "#7dd3fc" : "#cbd5e1",
+              cursor: "pointer",
+            }}
+          >
+            Map
+          </button>
+          {showMiniMap && (
+            <MiniMap
+              nodeColor="#334155"
+              maskColor="rgba(2, 6, 23, 0.7)"
+              style={{ background: "#0f172a", border: "1px solid #334155" }}
+            />
+          )}
           <FocusController focusRequest={focusRequest} />
         </ReactFlow>
       </ExpandContext.Provider>

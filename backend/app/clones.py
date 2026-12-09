@@ -181,12 +181,26 @@ def normalize_js_ts_tokens(code: str, language: str) -> Optional[list[str]]:
 
     def walk_leaves(node) -> None:
         ntype = node.type
-        if ntype in ("comment", "type_annotation"):
+        if ntype in ("comment", "line_comment", "block_comment", "type_annotation"):
             return
-        if ntype in ("string", "template_string"):
+        if ntype in (
+            "string",
+            "template_string",
+            "string_literal",
+            "interpreted_string_literal",
+            "raw_string_literal",
+            "char_literal",
+        ):
             tokens.append("STR")
             return
-        if ntype == "number":
+        if ntype in (
+            "number",
+            "number_literal",
+            "integer_literal",
+            "float_literal",
+            "decimal_integer_literal",
+            "real_literal",
+        ):
             tokens.append("NUM")
             return
         if ntype in (
@@ -194,6 +208,7 @@ def normalize_js_ts_tokens(code: str, language: str) -> Optional[list[str]]:
             "property_identifier",
             "shorthand_property_identifier",
             "type_identifier",
+            "field_identifier",
         ):
             tokens.append("ID")
             return

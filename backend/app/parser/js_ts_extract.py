@@ -15,9 +15,10 @@ _PARSERS: dict[str, Parser] = {}
 
 
 def get_ts_parser(language: str) -> Parser:
-    """Return a cached Tree-sitter parser for `javascript`, `typescript`, or `tsx`."""
+    """Return a cached Tree-sitter parser for the given language ID."""
     if language not in _PARSERS:
-        _PARSERS[language] = Parser(get_language(language))  # type: ignore[arg-type]
+        ts_name = "csharp" if language == "c_sharp" else language
+        _PARSERS[language] = Parser(get_language(ts_name))  # type: ignore[arg-type]
     return _PARSERS[language]
 
 

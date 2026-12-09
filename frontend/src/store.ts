@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadDemoGraph } from "./api";
 import type { BlastDepth } from "./graph/blast";
+import { computeBlastRadius } from "./graph/blast";
 import type { CallConfidence, CloneType, GraphNode, GraphPayload } from "./types";
 
 export type ConfidenceFilter = Record<CallConfidence, boolean>;
@@ -45,6 +46,7 @@ export interface GraphStore {
   ) => void;
   closeCompare: () => void;
   collapseAll: () => void;
+  expandAllFolders: () => void;
   setLiveGraph: (payload: GraphPayload) => void;
   toggleConfidence: (key: CallConfidence) => void;
   setSimilarityThreshold: (value: number) => void;
@@ -63,7 +65,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>({
     certain: true,
     likely: true,
-    possible: false,
+    possible: true,
   });
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(0.7);
   const [showTests, setShowTests] = useState<boolean>(false);
@@ -87,7 +89,11 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
           visited.add(cur);
           const parentNode = nodeById.get(cur);
           if (!parentNode) break;
-          if (parentNode.type === "folder" || parentNode.type === "file") {
+          if (
+            parentNode.type === "folder" ||
+            parentNode.type === "file" ||
+            parentNode.type === "class"
+          ) {
             next.add(parentNode.id);
           }
           cur = parentNode.parent;
@@ -127,17 +133,49 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     reloadDemo(initialDemo);
   }, [initialDemo, reloadDemo]);
 
-  const toggleExpand = useCallback((nodeId: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(nodeId)) {
-        next.delete(nodeId);
-      } else {
-        next.add(nodeId);
-      }
-      return next;
-    });
-  }, []);
+  const toggleExpand = useCallback(
+    (nodeId: string) => {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(nodeId)) {
+          next.delete(nodeId);
+          if (graph) {
+            const childrenByParent = new Map<string, string[]>();
+            for (const n of graph.nodes) {
+              if (n.parent) {
+                const list = childrenByParent.get(n.parent) ?? [];
+                list.push(n.id);
+                childrenByParent.set(n.parent, list);
+              }
+            }
+            const queue = [nodeId];
+            let head = 0;
+            while (head < queue.length) {
+              const cur = queue[head++];
+              for (const childId of childrenByParent.get(cur) ?? []) {
+                next.delete(childId);
+                queue.push(childId);
+              }
+            }
+          }
+        } else {
+          next.add(nodeId);
+          if (graph) {
+            const target = graph.nodes.find((n) => n.id === nodeId);
+            if (target?.type === "file") {
+              for (const n of graph.nodes) {
+                if (n.parent === nodeId && n.type === "class") {
+                  next.add(n.id);
+                }
+              }
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [graph]
+  );
 
   const selectNode = useCallback((nodeId: string | null) => {
     setSelectedNodeId(nodeId);
@@ -154,12 +192,38 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
 
   const startBlastRadius = useCallback(
     (nodeId: string) => {
-      expandAncestorsOf(nodeId);
+      if (graph) {
+        const result = computeBlastRadius(graph, nodeId, blastDepth, confidenceFilter);
+        const nodeById = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+        setExpanded((prev) => {
+          const next = new Set(prev);
+          for (const targetId of result.depthByNode.keys()) {
+            let cur: string | null | undefined = nodeById.get(targetId)?.parent;
+            const visited = new Set<string>();
+            while (cur && !visited.has(cur)) {
+              visited.add(cur);
+              const parentNode = nodeById.get(cur);
+              if (!parentNode) break;
+              if (
+                parentNode.type === "folder" ||
+                parentNode.type === "file" ||
+                parentNode.type === "class"
+              ) {
+                next.add(parentNode.id);
+              }
+              cur = parentNode.parent;
+            }
+          }
+          return next;
+        });
+      } else {
+        expandAncestorsOf(nodeId);
+      }
       setBlastRootId(nodeId);
       setSelectedNodeId(nodeId);
       setFocusRequest((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
     },
-    [expandAncestorsOf]
+    [graph, blastDepth, confidenceFilter, expandAncestorsOf]
   );
 
   const clearBlastRadius = useCallback(() => {
@@ -191,6 +255,17 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
   const collapseAll = useCallback(() => {
     setExpanded(new Set());
   }, []);
+
+  const expandAllFolders = useCallback(() => {
+    if (!graph) return;
+    const next = new Set<string>();
+    for (const n of graph.nodes) {
+      if (n.type === "folder") {
+        next.add(n.id);
+      }
+    }
+    setExpanded(next);
+  }, [graph]);
 
   const toggleConfidence = useCallback((key: CallConfidence) => {
     setConfidenceFilter((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -227,6 +302,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     openCompare,
     closeCompare,
     collapseAll,
+    expandAllFolders,
     setLiveGraph,
     toggleConfidence,
     setSimilarityThreshold,

@@ -32,6 +32,7 @@ export default function App() {
     openCompare,
     closeCompare,
     collapseAll,
+    expandAllFolders,
     setLiveGraph,
     toggleConfidence,
     setSimilarityThreshold,
@@ -105,6 +106,7 @@ export default function App() {
         onToggleShowTests={toggleShowTests}
         onToggleShowExternal={toggleShowExternal}
         onCollapseAll={collapseAll}
+        onExpandAll={expandAllFolders}
         onFocusNode={focusNode}
         onSelectDemo={(name) => reloadDemo(name)}
         onGraphLoaded={setLiveGraph}
@@ -233,9 +235,13 @@ export default function App() {
                 selectedNodeId={selectedNodeId}
                 confidenceFilter={confidenceFilter}
                 similarityThreshold={similarityThreshold}
+                showExternal={showExternal}
+                blastResult={blastResult}
+                blastDepth={blastDepth}
                 onSelectNode={(id) => selectNode(id)}
                 onFocusNode={focusNode}
                 onStartBlastRadius={startBlastRadius}
+                onClearBlastRadius={clearBlastRadius}
                 onOpenCompare={openCompare}
                 onClose={() => selectNode(null)}
               />

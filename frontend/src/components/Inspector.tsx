@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { codeToHtml } from "shiki";
+import type { BlastDepth, BlastResult } from "../graph/blast";
 import type { ConfidenceFilter } from "../store";
 import type {
   CallConfidence,
@@ -16,9 +17,12 @@ export interface InspectorProps {
   confidenceFilter: ConfidenceFilter;
   similarityThreshold: number;
   showExternal?: boolean;
+  blastResult?: BlastResult | null;
+  blastDepth?: BlastDepth;
   onSelectNode: (nodeId: string) => void;
   onFocusNode: (nodeId: string) => void;
   onStartBlastRadius: (nodeId: string) => void;
+  onClearBlastRadius?: () => void;
   onOpenCompare: (
     leftId: string,
     rightId: string,
@@ -109,12 +113,43 @@ function buildVsCodeUrl(
 
 function detectShikiLang(
   path: string | null | undefined
-): "python" | "javascript" | "jsx" | "typescript" | "tsx" {
+):
+  | "python"
+  | "javascript"
+  | "jsx"
+  | "typescript"
+  | "tsx"
+  | "java"
+  | "go"
+  | "cpp"
+  | "c"
+  | "csharp"
+  | "rust"
+  | "php"
+  | "ruby" {
   const lower = (path ?? "").toLowerCase();
   if (lower.endsWith(".tsx")) return "tsx";
   if (lower.endsWith(".ts")) return "typescript";
   if (lower.endsWith(".jsx")) return "jsx";
-  if (lower.endsWith(".js")) return "javascript";
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+    return "javascript";
+  }
+  if (lower.endsWith(".java")) return "java";
+  if (lower.endsWith(".go")) return "go";
+  if (
+    lower.endsWith(".cpp") ||
+    lower.endsWith(".cc") ||
+    lower.endsWith(".cxx") ||
+    lower.endsWith(".hpp") ||
+    lower.endsWith(".h")
+  ) {
+    return "cpp";
+  }
+  if (lower.endsWith(".c")) return "c";
+  if (lower.endsWith(".cs")) return "csharp";
+  if (lower.endsWith(".rs")) return "rust";
+  if (lower.endsWith(".php")) return "php";
+  if (lower.endsWith(".rb")) return "ruby";
   return "python";
 }
 
@@ -124,9 +159,11 @@ export function Inspector({
   confidenceFilter,
   similarityThreshold,
   showExternal = false,
+  blastResult = null,
   onSelectNode,
   onFocusNode,
   onStartBlastRadius,
+  onClearBlastRadius,
   onOpenCompare,
   onClose,
 }: InspectorProps) {
@@ -397,9 +434,47 @@ export function Inspector({
     showExternal,
   ]);
 
+  const blastGroups = useMemo(() => {
+    if (!blastResult) {
+      return {
+        rootName: "",
+        d1: [] as GraphNode[],
+        d2: [] as GraphNode[],
+        d3Plus: [] as GraphNode[],
+      };
+    }
+    const rootNode = nodeById.get(blastResult.rootId);
+    const d1: GraphNode[] = [];
+    const d2: GraphNode[] = [];
+    const d3Plus: GraphNode[] = [];
+
+    for (const [id, depth] of blastResult.depthByNode.entries()) {
+      if (depth === 0) continue;
+      const n = nodeById.get(id);
+      if (!n) continue;
+      if (depth === 1) d1.push(n);
+      else if (depth === 2) d2.push(n);
+      else d3Plus.push(n);
+    }
+
+    const byName = (a: GraphNode, b: GraphNode) => a.name.localeCompare(b.name);
+    d1.sort(byName);
+    d2.sort(byName);
+    d3Plus.sort(byName);
+
+    return {
+      rootName: rootNode?.name ?? blastResult.rootId,
+      d1,
+      d2,
+      d3Plus,
+    };
+  }, [blastResult, nodeById]);
+
   if (!node) {
     return null;
   }
+
+  const isBlastRoot = Boolean(blastResult && blastResult.rootId === node.id);
 
   const kindStyle = KIND_STYLES[node.type] ?? KIND_STYLES.function;
   const locationText = node.path
@@ -515,6 +590,7 @@ export function Inspector({
           alignItems: "flex-start",
           justifyContent: "space-between",
           gap: 10,
+          flexShrink: 0,
         }}
       >
         <div style={{ minWidth: 0 }}>
@@ -584,6 +660,7 @@ export function Inspector({
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: "auto",
           padding: "12px 14px",
           display: "flex",
@@ -595,20 +672,26 @@ export function Inspector({
           {(node.type === "function" || node.type === "method") && (
             <button
               type="button"
-              onClick={() => onStartBlastRadius(node.id)}
+              onClick={() =>
+                isBlastRoot
+                  ? onClearBlastRadius?.()
+                  : onStartBlastRadius(node.id)
+              }
               style={{
                 padding: "7px 12px",
                 borderRadius: 7,
-                border: "1px solid #ef4444",
-                background: "rgba(239, 68, 68, 0.14)",
-                color: "#fca5a5",
+                border: isBlastRoot ? "1.5px solid #ef4444" : "1px solid #ef4444",
+                background: isBlastRoot
+                  ? "rgba(220, 38, 38, 0.28)"
+                  : "rgba(239, 68, 68, 0.14)",
+                color: isBlastRoot ? "#fecaca" : "#fca5a5",
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: "pointer",
                 textAlign: "center",
               }}
             >
-              Show blast radius
+              {isBlastRoot ? "Hide blast radius" : "Show blast radius"}
             </button>
           )}
 
@@ -665,6 +748,99 @@ export function Inspector({
             </div>
           )}
         </div>
+
+        {/* Simplified Blast Radius Card */}
+        {blastResult && (
+          <section
+            aria-label="Blast radius details"
+            style={{
+              padding: "10px 12px",
+              borderRadius: 8,
+              border: "1px solid rgba(239, 68, 68, 0.45)",
+              background: "rgba(239, 68, 68, 0.08)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 12, color: "#e2e8f0", lineHeight: 1.45 }}>
+              Highlighting functions that directly or indirectly call{" "}
+              <strong>{blastGroups.rootName}</strong>.
+            </div>
+
+            {blastResult.summary.functions === 0 ? (
+              <div
+                style={{
+                  fontSize: 11,
+                  color: "#fde047",
+                  background: "rgba(234, 179, 8, 0.1)",
+                  border: "1px solid rgba(234, 179, 8, 0.3)",
+                  borderRadius: 6,
+                  padding: "6px 8px",
+                  lineHeight: 1.4,
+                }}
+              >
+                No callers found for this symbol.
+                {!confidenceFilter.possible &&
+                  ' Check Filters to enable "possible" calls.'}
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {[
+                  { title: "Direct callers", items: blastGroups.d1, color: "#fdba74" },
+                  {
+                    title: "Indirect callers",
+                    items: [...blastGroups.d2, ...blastGroups.d3Plus],
+                    color: "#fde047",
+                  },
+                ]
+                  .filter((g) => g.items.length > 0)
+                  .map((group) => (
+                    <div key={group.title}>
+                      <div
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          textTransform: "uppercase",
+                          color: group.color,
+                          marginBottom: 4,
+                        }}
+                      >
+                        {group.title} ({group.items.length})
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        {group.items.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => onFocusNode(item.id)}
+                            style={rowButtonStyle}
+                            title={item.id}
+                          >
+                            <span style={rowTitleStyle}>{item.name}</span>
+                            <span
+                              style={{
+                                fontSize: 10,
+                                color: "#94a3b8",
+                                fontFamily: "monospace",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                maxWidth: 160,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {item.path ?? item.id}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {node.signature && (
           <div
@@ -933,9 +1109,9 @@ export function Inspector({
           </>
         ) : (
           <>
-            {/* Callers */}
+            {/* Used by */}
             <section>
-              <SectionTitle title={`Callers (${callers.length})`} />
+              <SectionTitle title={`Used by (${callers.length})`} />
               {callers.length === 0 ? (
                 <EmptyHint text="No incoming calls." />
               ) : (
@@ -946,7 +1122,7 @@ export function Inspector({
                       <button
                         key={`${edge.src}-${edge.line}-${idx}`}
                         type="button"
-                        onClick={() => onSelectNode(edge.src)}
+                        onClick={() => onFocusNode(edge.src)}
                         style={rowButtonStyle}
                       >
                         <span style={rowTitleStyle}>{peer?.name ?? edge.src}</span>
@@ -963,9 +1139,9 @@ export function Inspector({
               )}
             </section>
 
-            {/* Callees */}
+            {/* Calls */}
             <section>
-              <SectionTitle title={`Callees (${callees.length})`} />
+              <SectionTitle title={`Calls (${callees.length})`} />
               {callees.length === 0 ? (
                 <EmptyHint text="No outgoing calls." />
               ) : (
@@ -976,7 +1152,7 @@ export function Inspector({
                       <button
                         key={`${edge.dst}-${edge.line}-${idx}`}
                         type="button"
-                        onClick={() => onSelectNode(edge.dst)}
+                        onClick={() => onFocusNode(edge.dst)}
                         style={rowButtonStyle}
                       >
                         <span style={rowTitleStyle}>{peer?.name ?? edge.dst}</span>

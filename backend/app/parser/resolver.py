@@ -119,10 +119,57 @@ _JS_TS_RESOLVE_EXTS: tuple[str, ...] = (
     ".tsx",
     ".js",
     ".jsx",
+    ".mjs",
+    ".cjs",
     "/index.ts",
     "/index.tsx",
     "/index.js",
     "/index.jsx",
+    "/index.mjs",
+    "/index.cjs",
+)
+
+GENERIC_RECEIVER_BUILTINS: frozenset[str] = frozenset({"Console", "System", "fmt"})
+
+GENERIC_BUILTINS: frozenset[str] = frozenset(
+    {
+        "Console",
+        "System",
+        "fmt",
+        "len",
+        "make",
+        "new",
+        "append",
+        "cap",
+        "close",
+        "copy",
+        "delete",
+        "panic",
+        "recover",
+        "print",
+        "println",
+        "printf",
+        "sprintf",
+        "fprintf",
+        "malloc",
+        "calloc",
+        "realloc",
+        "free",
+        "sizeof",
+        "puts",
+        "p",
+        "pp",
+        "raise",
+        "echo",
+        "var_dump",
+        "isset",
+        "empty",
+        "count",
+        "strlen",
+        "vec",
+        "format",
+        "assert",
+    }
 )
 
 # Common builtin container/string methods ignored on untyped receivers
@@ -243,6 +290,20 @@ def _resolve_js_ts_relative(
     return None
 
 
+def _resolve_js_ts_alias(specifier: str, known_files: set[str]) -> Optional[str]:
+    """Resolve `@/...` Next.js/Vite path aliases against `src/` or repo root."""
+    sub = specifier[2:].lstrip("/")
+    if not sub:
+        return None
+    for base in (f"src/{sub}", sub):
+        normalized = posixpath.normpath(base)
+        for suffix in _JS_TS_RESOLVE_EXTS:
+            candidate = f"{normalized}{suffix}"
+            if candidate in known_files:
+                return candidate
+    return None
+
+
 class _RepoResolver:
     def __init__(self, extracted_files: list[ExtractedFile]) -> None:
         self.files = extracted_files
@@ -294,8 +355,11 @@ class _RepoResolver:
     def _resolve_imports(self) -> None:
         known_files = set(self.file_by_path.keys())
         for ef in self.files:
-            if ef.file.language != "python":
+            if ef.file.language in ("javascript", "typescript", "tsx"):
                 self._resolve_js_ts_imports(ef, known_files)
+                continue
+            if ef.file.language != "python":
+                self._resolve_generic_imports(ef, known_files)
                 continue
 
             file_path = ef.file.rel_path
@@ -388,8 +452,12 @@ class _RepoResolver:
             if not spec:
                 continue
 
-            if spec.startswith("."):
-                target_file = _resolve_js_ts_relative(file_path, spec, known_files)
+            if spec.startswith(".") or spec.startswith("@/"):
+                target_file = (
+                    _resolve_js_ts_alias(spec, known_files)
+                    if spec.startswith("@/")
+                    else _resolve_js_ts_relative(file_path, spec, known_files)
+                )
                 if target_file is not None:
                     if (target_file, imp.line) not in emitted_edges:
                         emitted_edges.add((target_file, imp.line))
@@ -424,6 +492,120 @@ class _RepoResolver:
         self.file_has_wildcard[file_path] = False
         self.file_bindings[file_path] = bindings
 
+    def _match_generic_import_files(
+        self, from_file: str, language: str, spec: str, kind: str, known_files: set[str]
+    ) -> list[str]:
+        if language in ("c", "cpp") and kind == "from":
+            parent_dir = PurePosixPath(from_file).parent.as_posix()
+            candidates = [
+                posixpath.normpath(spec if parent_dir == "." else f"{parent_dir}/{spec}"),
+                posixpath.normpath(spec),
+                posixpath.normpath(f"include/{spec}"),
+            ]
+            for cand in candidates:
+                if cand in known_files:
+                    return [cand]
+            return [f for f in known_files if f.endswith(f"/{spec}") or f == spec]
+
+        if language == "ruby" and kind == "from":
+            parent_dir = PurePosixPath(from_file).parent.as_posix()
+            base = posixpath.normpath(spec if parent_dir == "." else f"{parent_dir}/{spec}")
+            for ext in ("", ".rb"):
+                if f"{base}{ext}" in known_files:
+                    return [f"{base}{ext}"]
+            return []
+
+        if language == "java":
+            path_suffix = f"{spec.replace('.', '/')}.java"
+            return [f for f in known_files if f.endswith(f"/{path_suffix}") or f == path_suffix]
+
+        if language == "go":
+            clean = spec.lstrip("./")
+            if not clean:
+                return []
+            matches: list[str] = []
+            for f in known_files:
+                if not f.endswith(".go"):
+                    continue
+                parent = PurePosixPath(f).parent.as_posix()
+                if parent == ".":
+                    continue
+                if parent == clean or parent.endswith(f"/{clean}") or clean.endswith(f"/{parent}"):
+                    matches.append(f)
+            return matches
+
+        if language == "rust" and (spec.startswith("crate::") or spec.startswith("super::")):
+            parts = spec.split("::")[1:]
+            if not parts:
+                return []
+            rel = "/".join(parts)
+            for cand in (f"src/{rel}.rs", f"src/{rel}/mod.rs", f"{rel}.rs", f"{rel}/mod.rs"):
+                if cand in known_files:
+                    return [cand]
+            if len(parts) > 1:
+                mod_rel = "/".join(parts[:-1])
+                for cand in (f"src/{mod_rel}.rs", f"src/{mod_rel}/mod.rs", f"{mod_rel}.rs"):
+                    if cand in known_files:
+                        return [cand]
+            return []
+
+        if language in ("c_sharp", "php"):
+            ns_path = spec.replace(".", "/").replace("\\", "/")
+            if language == "php":
+                cand = f"{ns_path}.php"
+                matches = [f for f in known_files if f.lower().endswith(f"/{cand.lower()}") or f.lower() == cand.lower()]
+                if matches:
+                    return matches
+            return [
+                f
+                for f in known_files
+                if PurePosixPath(f).parent.as_posix().lower().endswith(ns_path.lower())
+            ]
+
+        return []
+
+    def _resolve_generic_imports(self, ef: ExtractedFile, known_files: set[str]) -> None:
+        file_path = ef.file.rel_path
+        bindings: dict[str, _ResolvedBinding] = {}
+        emitted_edges: set[tuple[str, int]] = set()
+
+        for imp in ef.imports:
+            spec = imp.module or ""
+            if not spec:
+                continue
+
+            matched = self._match_generic_import_files(
+                file_path, ef.file.language, spec, imp.kind, known_files
+            )
+            if matched:
+                for target_file in sorted(matched):
+                    if target_file == file_path:
+                        continue
+                    if (target_file, imp.line) not in emitted_edges:
+                        emitted_edges.add((target_file, imp.line))
+                        self.result.import_edges.append(
+                            ImportsEdge(src=file_path, dst=target_file, line=imp.line)
+                        )
+                    key = PurePosixPath(target_file).stem
+                    bindings.setdefault(key, _ResolvedBinding("local_module", target_file))
+                last_seg = spec.split("::")[-1].split(".")[-1].split("\\")[-1].split("/")[-1]
+                if last_seg:
+                    bindings.setdefault(last_seg, _ResolvedBinding("local_module", sorted(matched)[0]))
+                continue
+
+            ext_id = self._ensure_external_node(spec)
+            if (ext_id, imp.line) not in emitted_edges:
+                emitted_edges.add((ext_id, imp.line))
+                self.result.import_edges.append(
+                    ImportsEdge(src=file_path, dst=ext_id, line=imp.line)
+                )
+            last_seg = spec.split("::")[-1].split(".")[-1].split("\\")[-1].split("/")[-1]
+            if last_seg:
+                bindings.setdefault(last_seg, _ResolvedBinding("external", spec))
+
+        self.file_has_wildcard[file_path] = False
+        self.file_bindings[file_path] = bindings
+
     def _resolve_type_to_class(self, file_path: str, type_name: str) -> Optional[ExtractedSymbol]:
         """Resolve a class name (e.g. `Product` or `models.product.Product`) to a Class symbol."""
         short = type_name.split(".")[-1]
@@ -446,10 +628,135 @@ class _RepoResolver:
                 if sym.type not in ("function", "method"):
                     continue
                 for call in sym.calls:
-                    if ef.file.language != "python":
+                    if ef.file.language in ("javascript", "typescript", "tsx"):
                         self._resolve_js_ts_call(sym, call, bindings)
+                    elif ef.file.language != "python":
+                        self._resolve_generic_call(sym, call, bindings)
                     else:
                         self._resolve_single_call(sym, call, bindings)
+
+    def _resolve_generic_call(
+        self,
+        caller: ExtractedSymbol,
+        call: CallSite,
+        bindings: dict[str, _ResolvedBinding],
+    ) -> None:
+        file_path = caller.file_path
+        if call.is_dynamic or not call.attr_chain:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="dynamic_call",
+                )
+            )
+            return
+
+        chain = call.attr_chain
+        if len(chain) == 1 and chain[0] in GENERIC_BUILTINS:
+            return
+        if len(chain) > 1 and chain[0] in GENERIC_RECEIVER_BUILTINS:
+            return
+
+        if len(chain) == 1:
+            name = chain[0]
+            local_sym = self.symbols_by_file_qname.get((file_path, name))
+            if local_sym is not None:
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=local_sym.id, confidence="certain", line=call.line)
+                )
+                return
+
+            # Check imported files for matching symbol
+            imported_files = {
+                b.target for b in bindings.values() if b.kind == "local_module"
+            }
+            for imp_file in sorted(imported_files):
+                sym = self.symbols_by_file_qname.get((imp_file, name))
+                if sym is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=sym.id, confidence="certain", line=call.line)
+                    )
+                    return
+
+            fn_matches = self.functions_by_name.get(name, [])
+            if len(fn_matches) == 1:
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=fn_matches[0].id, confidence="possible", line=call.line)
+                )
+                return
+
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
+            return
+
+        receiver = chain[0]
+        method_name = chain[-1]
+
+        if receiver in ("this", "self") and len(chain) == 2 and caller.type == "method":
+            enclosing_class = self.symbol_by_id.get(caller.parent)
+            if enclosing_class is not None:
+                target_method = self.symbols_by_file_qname.get(
+                    (file_path, f"{enclosing_class.qualified_name}.{method_name}")
+                )
+                if target_method is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=target_method.id, confidence="certain", line=call.line)
+                    )
+                    return
+
+        binding = bindings.get(receiver)
+        if binding is not None:
+            if binding.kind == "local_module":
+                sym = self.symbols_by_file_qname.get((binding.target, method_name))
+                if sym is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=sym.id, confidence="certain", line=call.line)
+                    )
+                    return
+                for m in self.methods_by_name.get(method_name, []):
+                    if m.file_path == binding.target:
+                        self.result.call_edges.append(
+                            CallsEdge(src=caller.id, dst=m.id, confidence="likely", line=call.line)
+                        )
+                        return
+            if binding.kind == "external":
+                ext_id = self._ensure_external_node(f"{binding.target}.{method_name}")
+                self.result.call_edges.append(
+                    CallsEdge(src=caller.id, dst=ext_id, confidence="certain", line=call.line)
+                )
+                return
+
+        candidates = self.methods_by_name.get(method_name, [])
+        if len(candidates) == 1:
+            self.result.call_edges.append(
+                CallsEdge(src=caller.id, dst=candidates[0].id, confidence="possible", line=call.line)
+            )
+        elif len(candidates) > 1:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="ambiguous_attribute",
+                )
+            )
+        else:
+            self.result.unresolved.append(
+                UnresolvedCall(
+                    function_id=caller.id,
+                    expr=call.expr,
+                    line=call.line,
+                    reason="unknown_receiver",
+                )
+            )
 
     def _resolve_js_ts_call(
         self,

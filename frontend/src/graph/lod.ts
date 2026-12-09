@@ -109,7 +109,7 @@ export function computeLodGraph(
       for (const file of rootFiles) {
         addVisible(file);
         if (expanded.has(file.id)) {
-          revealFileContents(file.id, childrenByParent, addVisible);
+          revealFileContents(file.id, childrenByParent, addVisible, expanded);
         }
       }
     }
@@ -128,7 +128,7 @@ export function computeLodGraph(
       } else if (child.type === "file") {
         addVisible(child);
         if (expanded.has(child.id)) {
-          revealFileContents(child.id, childrenByParent, addVisible);
+          revealFileContents(child.id, childrenByParent, addVisible, expanded);
         }
       }
     }
@@ -244,12 +244,13 @@ export function computeLodGraph(
 function revealFileContents(
   fileId: string,
   childrenByParent: Map<string, GraphNode[]>,
-  addVisible: (node: GraphNode) => void
+  addVisible: (node: GraphNode) => void,
+  expanded: Set<string>
 ) {
   const fileKids = childrenByParent.get(fileId) ?? [];
   for (const sym of fileKids) {
     addVisible(sym);
-    if (sym.type === "class") {
+    if (sym.type === "class" && expanded.has(sym.id)) {
       const methods = childrenByParent.get(sym.id) ?? [];
       for (const m of methods) {
         addVisible(m);
