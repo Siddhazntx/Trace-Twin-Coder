@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { Loader2 } from "lucide-react";
 import { checkHealth, fetchGraph, getJobStatus, startAnalysis } from "./api";
+import { AboutPage } from "./components/AboutPage";
 import { BlastPanel } from "./components/BlastPanel";
 import { CompareModal } from "./components/CompareModal";
 import { Inspector } from "./components/Inspector";
@@ -9,6 +10,7 @@ import { LoginPage } from "./components/LoginPage";
 import { MapCanvas } from "./components/MapCanvas";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { TutorialPage } from "./components/TutorialPage";
 import {
   AuthProvider,
   useAuth,
@@ -16,6 +18,7 @@ import {
   type AuthUser,
 } from "./context/AuthContext";
 import { computeBlastRadius } from "./graph/blast";
+import { navigate, useRoute } from "./lib/router";
 import { useGraphStore } from "./store";
 
 interface WorkspaceAppProps {
@@ -432,7 +435,23 @@ function WorkspaceApp({
 }
 
 function AppContent() {
-  const { authStatus, user, openLogin, signOut } = useAuth();
+  const route = useRoute();
+  const { authStatus, user, continueAsGuest, openLogin, signOut } = useAuth();
+
+  const launchDemo = useCallback(() => {
+    if (authStatus !== "authenticated") {
+      continueAsGuest();
+    }
+    navigate("/");
+  }, [authStatus, continueAsGuest]);
+
+  if (route === "/tutorial") {
+    return <TutorialPage authStatus={authStatus} onLaunchDemo={launchDemo} />;
+  }
+
+  if (route === "/about") {
+    return <AboutPage authStatus={authStatus} onLaunchDemo={launchDemo} />;
+  }
 
   if (authStatus === "loading") {
     return (

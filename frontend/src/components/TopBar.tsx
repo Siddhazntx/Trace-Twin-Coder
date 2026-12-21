@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import type { AuthStatus, AuthUser } from "../context/AuthContext";
+import { navigate } from "../lib/router";
 import type { ConfidenceFilter, GraphViewMode } from "../store";
 import type { CallConfidence, GraphNode, GraphPayload } from "../types";
 import { SearchBox } from "./SearchBox";
@@ -269,7 +270,7 @@ export function TopBar({
           )}
         </nav>
 
-        {/* Right: Search + Filters Popover */}
+        {/* Right: Search + Filters Popover + Public Links + Auth */}
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {graph && (
             <SearchBox
@@ -279,6 +280,41 @@ export function TopBar({
               onSelectNode={onFocusNode}
             />
           )}
+
+          <nav aria-label="Documentation" style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+            <a
+              href="/tutorial"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate("/tutorial");
+              }}
+              className="ttc-public-nav-link"
+              style={{
+                padding: "4px 8px",
+                borderRadius: 6,
+                fontSize: 12,
+                whiteSpace: "nowrap",
+              }}
+            >
+              Tutorial
+            </a>
+            <a
+              href="/about"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate("/about");
+              }}
+              className="ttc-public-nav-link"
+              style={{
+                padding: "4px 8px",
+                borderRadius: 6,
+                fontSize: 12,
+                whiteSpace: "nowrap",
+              }}
+            >
+              About
+            </a>
+          </nav>
 
           <div ref={filtersRef} style={{ position: "relative" }}>
             <button
