@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background-color: #0b1020;
+  background-color: #12151c;
   color: #e2e8f0;
 }
 
@@ -17,22 +17,39 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  background-color: #12151c;
 }
 
-.react-flow__node-group {
-  background: rgba(15, 23, 42, 0.55);
-  border: 1.5px solid #334155;
-  border-radius: 10px;
+/* Custom slim dark scrollbars */
+.dark-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
 }
 
-.react-flow__controls button {
-  background: #1e293b;
-  color: #e2e8f0;
-  border-bottom: 1px solid #334155;
+.dark-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-.react-flow__controls button:hover {
-  background: #334155;
+.dark-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dark-scroll::-webkit-scrollbar-thumb {
+  background-color: #334155;
+  border-radius: 999px;
+}
+
+.dark-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #475569;
+}
+
+.hover-row {
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.hover-row:hover {
+  background-color: #1e2433 !important;
 }
 
 .shiki-preview pre.shiki {
@@ -41,4 +58,28 @@ body,
   font-size: 12px;
   line-height: 1.5;
   overflow-x: auto;
+  background-color: #11151f !important;
+}
+
+.shiki-inline-card pre.shiki {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  overflow: hidden;
+  background-color: #0d1117 !important;
+}
+
+/* Keep edges strictly below cards; highlighted edge pills sit cleanly on open lanes */
+.react-flow__edges {
+  z-index: 1 !important;
+}
+
+.react-flow__nodes {
+  z-index: 3 !important;
+}
+
+.react-flow__edgelabel-renderer {
+  z-index: 4 !important;
+  pointer-events: none !important;
 }

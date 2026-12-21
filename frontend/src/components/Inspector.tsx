@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import { ChevronRight, X } from "lucide-react";
 import { codeToHtml } from "shiki";
-import type { BlastDepth, BlastResult } from "../graph/blast";
+import type { BlastResult } from "../graph/blast";
 import type { ConfidenceFilter } from "../store";
 import type {
   CallConfidence,
   CallsEdge,
   CloneType,
+  GraphEdge,
   GraphNode,
   GraphPayload,
   UnresolvedReason,
@@ -13,12 +15,12 @@ import type {
 
 export interface InspectorProps {
   graph: GraphPayload;
-  selectedNodeId: string;
+  selectedNodeId: string | null;
+  selectedEdgeId?: string | null;
   confidenceFilter: ConfidenceFilter;
   similarityThreshold: number;
   showExternal?: boolean;
   blastResult?: BlastResult | null;
-  blastDepth?: BlastDepth;
   onSelectNode: (nodeId: string) => void;
   onFocusNode: (nodeId: string) => void;
   onStartBlastRadius: (nodeId: string) => void;
@@ -32,6 +34,9 @@ export interface InspectorProps {
   onClose: () => void;
 }
 
+type InspectorTab = "overview" | "code" | "connections" | "usage";
+type SortColumn = "peer" | "direction" | "type" | "count";
+
 interface ConnectionRow {
   key: string;
   peerId: string;
@@ -42,41 +47,48 @@ interface ConnectionRow {
   count: number;
 }
 
-interface CrossFileUsageItem {
+interface GroupedUsageRow {
   key: string;
   kind: "calls" | "imports";
   localSymbolName: string;
   peerSymbolId: string;
   peerSymbolName: string;
   peerFileLabel: string;
-  line: number | null;
+  ownerFileLabel: string;
+  lines: number[];
 }
 
 const KIND_STYLES: Record<string, { bg: string; fg: string }> = {
-  folder: { bg: "#1e3a5f", fg: "#93c5fd" },
-  file: { bg: "#1e293b", fg: "#7dd3fc" },
-  class: { bg: "#3b1f5e", fg: "#d8b4fe" },
-  function: { bg: "#14452f", fg: "#86efac" },
-  method: { bg: "#164e63", fg: "#67e8f9" },
-  external: { bg: "#3f2e18", fg: "#fcd34d" },
+  folder: { bg: "#1e293b", fg: "#cbd5e1" },
+  file: { bg: "#1e293b", fg: "#cbd5e1" },
+  class: { bg: "#2e1f47", fg: "#d8b4fe" },
+  function: { bg: "#14382c", fg: "#6ee7b7" },
+  method: { bg: "#14382c", fg: "#6ee7b7" },
+  external: { bg: "#3b2c16", fg: "#fcd34d" },
 };
 
 const CONFIDENCE_STYLES: Record<CallConfidence, { bg: string; fg: string }> = {
-  certain: { bg: "#14532d", fg: "#86efac" },
-  likely: { bg: "#713f12", fg: "#fde047" },
-  possible: { bg: "#7c2d12", fg: "#fdba74" },
+  certain: { bg: "rgba(52, 211, 153, 0.16)", fg: "#34d399" },
+  likely: { bg: "rgba(251, 191, 36, 0.16)", fg: "#fbbf24" },
+  possible: { bg: "rgba(248, 113, 113, 0.16)", fg: "#f87171" },
 };
 
 const REASON_STYLES: Record<UnresolvedReason, { bg: string; fg: string }> = {
-  dynamic_call: { bg: "#7c2d12", fg: "#fdba74" },
-  ambiguous_attribute: { bg: "#713f12", fg: "#fde047" },
-  unknown_receiver: { bg: "#334155", fg: "#cbd5e1" },
+  dynamic_call: { bg: "rgba(248, 113, 113, 0.16)", fg: "#f87171" },
+  ambiguous_attribute: { bg: "rgba(251, 191, 36, 0.16)", fg: "#fbbf24" },
+  unknown_receiver: { bg: "#1e293b", fg: "#cbd5e1" },
 };
 
 const CLONE_STYLES: Record<CloneType, { bg: string; fg: string }> = {
   exact: { bg: "#581c87", fg: "#e9d5ff" },
   near: { bg: "#3b0764", fg: "#d8b4fe" },
 };
+
+function clampInspectorWidth(raw: number): number {
+  const innerW = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const maxAllowed = Math.max(320, Math.min(680, Math.floor(innerW * 0.45)));
+  return Math.max(320, Math.min(maxAllowed, raw));
+}
 
 function buildGithubUrl(
   repoUrl: string | null | undefined,
@@ -153,14 +165,59 @@ function detectShikiLang(
   return "python";
 }
 
+function shortFileName(filePath?: string | null): string {
+  if (!filePath) return "";
+  const parts = filePath.split("/");
+  return parts[parts.length - 1] || filePath;
+}
+
+function groupUsages(
+  items: Array<{
+    kind: "calls" | "imports";
+    localSymbolName: string;
+    peerSymbolId: string;
+    peerSymbolName: string;
+    peerFileLabel: string;
+    ownerFileLabel: string;
+    line: number | null;
+  }>
+): GroupedUsageRow[] {
+  const map = new Map<string, GroupedUsageRow>();
+  for (const item of items) {
+    const key = `${item.kind}:::${item.localSymbolName}:::${item.peerSymbolId}:::${item.peerFileLabel}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        key,
+        kind: item.kind,
+        localSymbolName: item.localSymbolName,
+        peerSymbolId: item.peerSymbolId,
+        peerSymbolName: item.peerSymbolName,
+        peerFileLabel: item.peerFileLabel,
+        ownerFileLabel: item.ownerFileLabel,
+        lines: item.line != null ? [item.line] : [],
+      });
+    } else if (item.line != null && !existing.lines.includes(item.line)) {
+      existing.lines.push(item.line);
+    }
+  }
+  return Array.from(map.values())
+    .map((row) => ({
+      ...row,
+      lines: [...row.lines].sort((a, b) => a - b),
+    }))
+    .sort((a, b) => b.lines.length - a.lines.length || a.localSymbolName.localeCompare(b.localSymbolName));
+}
+
 export function Inspector({
   graph,
   selectedNodeId,
+  selectedEdgeId = null,
   confidenceFilter,
   similarityThreshold,
   showExternal = false,
   blastResult = null,
-  onSelectNode,
+  onSelectNode: _onSelectNode,
   onFocusNode,
   onStartBlastRadius,
   onClearBlastRadius,
@@ -172,42 +229,40 @@ export function Inspector({
     [graph.nodes]
   );
 
-  const node = nodeById.get(selectedNodeId);
+  const node = selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null;
 
-  const [width, setWidth] = useState(360);
+  const [activeTab, setActiveTab] = useState<InspectorTab>(() =>
+    !blastResult && (node?.type === "file" || node?.type === "folder")
+      ? "connections"
+      : "overview"
+  );
+  const [sortCol, setSortCol] = useState<SortColumn>("count");
+  const [sortAsc, setSortAsc] = useState<boolean>(false);
+  const [width, setWidth] = useState<number>(() => clampInspectorWidth(380));
   const [isResizing, setIsResizing] = useState(false);
   const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
 
-  const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startWidth = width;
-    setIsResizing(true);
-
-    const prevUserSelect = document.body.style.userSelect;
-    const prevCursor = document.body.style.cursor;
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
-
-    const handleMouseMove = (moveEvent: MouseEvent) => {
-      const delta = startX - moveEvent.clientX;
-      const next = Math.min(680, Math.max(280, startWidth + delta));
-      setWidth(next);
+  // Clamp width dynamically on window resize
+  useEffect(() => {
+    const onResize = () => {
+      setWidth((prev) => clampInspectorWidth(prev));
     };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
-    const handleMouseUp = () => {
-      setIsResizing(false);
-      document.body.style.userSelect = prevUserSelect;
-      document.body.style.cursor = prevCursor;
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-    };
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-  };
+  // Reset to sensible default tab when node changes
+  useEffect(() => {
+    if (!node) return;
+    if (blastResult) {
+      setActiveTab("overview");
+    } else if (node.type === "file" || node.type === "folder") {
+      setActiveTab("connections");
+    } else {
+      setActiveTab("overview");
+    }
+  }, [node?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const localRootKey = `twintrace:localRoot:${graph.repo.name}`;
   const [localRoot, setLocalRoot] = useState<string>(() => {
@@ -226,6 +281,35 @@ export function Inspector({
     }
   }, [localRootKey]);
 
+  const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = width;
+    setIsResizing(true);
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const delta = startX - moveEvent.clientX;
+      setWidth(clampInspectorWidth(startWidth + delta));
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
   useEffect(() => {
     let cancelled = false;
     setHighlightedHtml(null);
@@ -239,21 +323,18 @@ export function Inspector({
     const lang = detectShikiLang(node.path);
     codeToHtml(node.code, { lang, theme: "github-dark" })
       .then((html) => {
-        if (!cancelled) {
-          setHighlightedHtml(html);
-        }
+        if (!cancelled) setHighlightedHtml(html);
       })
       .catch(() => {
-        if (!cancelled) {
-          setHighlightedHtml(null);
-        }
+        if (!cancelled) setHighlightedHtml(null);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [node?.id, node?.code]);
+  }, [node?.id, node?.code, node?.path]);
 
+  // Symbol-level callers/callees/unresolved/similar
   const { callers, callees, unresolvedCalls, similarFunctions } = useMemo(() => {
     if (!node) {
       return {
@@ -311,13 +392,14 @@ export function Inspector({
     };
   }, [graph.edges, graph.unresolved, node, nodeById, confidenceFilter, similarityThreshold]);
 
-  const { connections, crossFileIncoming, crossFileOutgoing } = useMemo<{
-    connections: ConnectionRow[];
-    crossFileIncoming: CrossFileUsageItem[];
-    crossFileOutgoing: CrossFileUsageItem[];
-  }>(() => {
+  // File/Folder Connections + Grouped Cross-File Symbol Usage
+  const { connections, groupedIncomingUsage, groupedOutgoingUsage } = useMemo(() => {
     if (!node || (node.type !== "file" && node.type !== "folder")) {
-      return { connections: [], crossFileIncoming: [], crossFileOutgoing: [] };
+      return {
+        connections: [] as ConnectionRow[],
+        groupedIncomingUsage: [] as GroupedUsageRow[],
+        groupedOutgoingUsage: [] as GroupedUsageRow[],
+      };
     }
 
     const childrenByParent = new Map<string, GraphNode[]>();
@@ -329,7 +411,6 @@ export function Inspector({
       }
     }
 
-    // Collect all descendant node IDs inside the selected file or folder
     const descendantIds = new Set<string>([node.id]);
     const queue: string[] = [node.id];
     let head = 0;
@@ -360,8 +441,16 @@ export function Inspector({
     };
 
     const grouped = new Map<string, ConnectionRow>();
-    const incomingUsage: CrossFileUsageItem[] = [];
-    const outgoingUsage: CrossFileUsageItem[] = [];
+    const rawIncoming: Array<{
+      kind: "calls" | "imports";
+      localSymbolName: string;
+      peerSymbolId: string;
+      peerSymbolName: string;
+      peerFileLabel: string;
+      ownerFileLabel: string;
+      line: number | null;
+    }> = [];
+    const rawOutgoing: typeof rawIncoming = [];
 
     for (const edge of graph.edges) {
       if (edge.type === "calls" && !confidenceFilter[edge.confidence]) continue;
@@ -397,32 +486,31 @@ export function Inspector({
         const localId = srcIn ? edge.src : edge.dst;
         const localSym = nodeById.get(localId);
         const peerSym = nodeById.get(otherRawId);
-        const item: CrossFileUsageItem = {
-          key: `${edge.type}:${edge.src}->${edge.dst}:${edge.line ?? 0}`,
+        const ownerFileLabel = srcIn
+          ? shortFileName(node.path ?? node.name)
+          : shortFileName(peer.path ?? peer.name);
+
+        const item = {
           kind: edge.type,
           localSymbolName: localSym?.name ?? localId,
           peerSymbolId: otherRawId,
           peerSymbolName: peerSym?.name ?? otherRawId,
           peerFileLabel: peer.path ?? peer.name,
+          ownerFileLabel,
           line: edge.line ?? null,
         };
         if (srcIn) {
-          outgoingUsage.push(item);
+          rawOutgoing.push(item);
         } else {
-          incomingUsage.push(item);
+          rawIncoming.push(item);
         }
       }
     }
 
     return {
-      connections: Array.from(grouped.values()).sort(
-        (a, b) =>
-          (a.peerType === "external" ? 1 : 0) - (b.peerType === "external" ? 1 : 0) ||
-          b.count - a.count ||
-          a.peerName.localeCompare(b.peerName)
-      ),
-      crossFileIncoming: incomingUsage,
-      crossFileOutgoing: outgoingUsage,
+      connections: Array.from(grouped.values()),
+      groupedIncomingUsage: groupUsages(rawIncoming),
+      groupedOutgoingUsage: groupUsages(rawOutgoing),
     };
   }, [
     graph.edges,
@@ -433,6 +521,19 @@ export function Inspector({
     similarityThreshold,
     showExternal,
   ]);
+
+  const sortedConnections = useMemo(() => {
+    const copy = [...connections];
+    copy.sort((a, b) => {
+      let cmp = 0;
+      if (sortCol === "count") cmp = a.count - b.count;
+      else if (sortCol === "peer") cmp = a.peerName.localeCompare(b.peerName);
+      else if (sortCol === "direction") cmp = a.direction.localeCompare(b.direction);
+      else if (sortCol === "type") cmp = a.edgeType.localeCompare(b.edgeType);
+      return sortAsc ? cmp : -cmp;
+    });
+    return copy;
+  }, [connections, sortCol, sortAsc]);
 
   const blastGroups = useMemo(() => {
     if (!blastResult) {
@@ -470,11 +571,140 @@ export function Inspector({
     };
   }, [blastResult, nodeById]);
 
-  if (!node) {
+  // Edge inspection view when an edge is clicked on the canvas
+  const edgeInspection = useMemo(() => {
+    if (!selectedEdgeId || node) return null;
+    const parts = selectedEdgeId.split(":::");
+    if (parts.length !== 3) return null;
+    const [srcAnc, dstAnc, edgeType] = parts;
+    const isDescendant = (candId: string, ancId: string): boolean => {
+      let cur: string | null | undefined = candId;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        if (cur === ancId) return true;
+        seen.add(cur);
+        cur = nodeById.get(cur)?.parent;
+      }
+      return false;
+    };
+    const matching: GraphEdge[] = [];
+    for (const e of graph.edges) {
+      if (edgeType === "connection") {
+        if (e.type !== "calls" && e.type !== "imports") continue;
+      } else if (e.type !== edgeType) {
+        continue;
+      }
+      if (e.type === "calls" && !confidenceFilter[e.confidence]) continue;
+      if (e.type === "similar" && e.similarity < similarityThreshold) continue;
+      const forward = isDescendant(e.src, srcAnc) && isDescendant(e.dst, dstAnc);
+      const revSim =
+        edgeType === "similar" && isDescendant(e.src, dstAnc) && isDescendant(e.dst, srcAnc);
+      if (forward || revSim) {
+        matching.push(e);
+      }
+    }
+    return {
+      srcNode: nodeById.get(srcAnc),
+      dstNode: nodeById.get(dstAnc),
+      edgeType: edgeType === "connection" ? "calls & imports" : edgeType,
+      matching,
+    };
+  }, [selectedEdgeId, node, graph.edges, nodeById, confidenceFilter, similarityThreshold]);
+
+  if (!node && !edgeInspection) {
     return null;
   }
 
-  const isBlastRoot = Boolean(blastResult && blastResult.rootId === node.id);
+  if (!node && edgeInspection) {
+    return (
+      <aside
+        aria-label="Edge Inspector"
+        style={{
+          position: "relative",
+          width,
+          height: "100%",
+          background: "#171b24",
+          borderLeft: "1px solid #262d3d",
+          display: "flex",
+          flexDirection: "column",
+          flexShrink: 0,
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            padding: "12px 14px",
+            background: "#171b24",
+            borderBottom: "1px solid #262d3d",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#60a5fa" }}>
+              {edgeInspection.edgeType} bundle ({edgeInspection.matching.length})
+            </div>
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 700,
+                color: "#f8fafc",
+                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                marginTop: 2,
+                wordBreak: "break-word",
+              }}
+            >
+              {edgeInspection.srcNode?.name ?? ""} → {edgeInspection.dstNode?.name ?? ""}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close inspector" style={closeBtnStyle}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div
+          className="dark-scroll"
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 6 }}
+        >
+          {edgeInspection.matching.map((e, idx) => {
+            const srcSym = nodeById.get(e.src);
+            const dstSym = nodeById.get(e.dst);
+            const srcFile = shortFileName(srcSym?.path ?? srcSym?.id);
+            return (
+              <button
+                key={idx}
+                type="button"
+                className="hover-row"
+                onClick={() => onFocusNode(e.src)}
+                style={rowButtonStyle}
+              >
+                <span style={{ fontSize: 11.5, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {srcSym?.name ?? e.src} → {dstSym?.name ?? e.dst}
+                </span>
+                <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                  {e.type === "calls" && (
+                    <span style={{ ...pillStyle, ...CONFIDENCE_STYLES[e.confidence] }}>
+                      {e.confidence}
+                    </span>
+                  )}
+                  {"line" in e && e.line != null && (
+                    <span style={lineChipStyle}>
+                      {srcFile}:{e.line}
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+    );
+  }
+
+  if (!node) return null;
 
   const kindStyle = KIND_STYLES[node.type] ?? KIND_STYLES.function;
   const locationText = node.path
@@ -499,13 +729,10 @@ export function Inspector({
   const saveLocalRoot = (value: string) => {
     setLocalRoot(value);
     try {
-      if (value) {
-        window.localStorage.setItem(localRootKey, value);
-      } else {
-        window.localStorage.removeItem(localRootKey);
-      }
+      if (value) window.localStorage.setItem(localRootKey, value);
+      else window.localStorage.removeItem(localRootKey);
     } catch {
-      // Ignore storage errors in restricted environments
+      // Ignore storage errors
     }
   };
 
@@ -524,28 +751,47 @@ export function Inspector({
   };
 
   const handleEditLocalRoot = () => {
-    const entered = window.prompt(
-      `Edit local folder path for "${graph.repo.name}":`,
-      localRoot
-    );
+    const entered = window.prompt(`Edit local folder path for "${graph.repo.name}":`, localRoot);
     if (entered === null) return;
     saveLocalRoot(entered.trim());
   };
 
   const handleCopyPath = () => {
     if (!node.path) return;
-    const text =
-      node.start_line != null ? `${node.path}:${node.start_line}` : node.path;
+    const text = node.start_line != null ? `${node.path}:${node.start_line}` : node.path;
     navigator.clipboard
       ?.writeText(text)
       .then(() => {
         setCopiedPath(true);
         window.setTimeout(() => setCopiedPath(false), 1500);
       })
-      .catch(() => {
-        // Fallback ignored if clipboard unavailable
-      });
+      .catch(() => {});
   };
+
+  const handleSortClick = (col: SortColumn) => {
+    if (sortCol === col) {
+      setSortAsc((v) => !v);
+    } else {
+      setSortCol(col);
+      setSortAsc(col !== "count");
+    }
+  };
+
+  const isBlastRoot = Boolean(blastResult && blastResult.rootId === node.id);
+  const isContainerNode = node.type === "file" || node.type === "folder";
+
+  const tabs: Array<{ id: InspectorTab; label: string }> = isContainerNode
+    ? [
+        { id: "overview", label: "Overview" },
+        { id: "connections", label: `Connections (${connections.length})` },
+        { id: "code", label: "Code" },
+      ]
+    : [
+        { id: "overview", label: "Overview" },
+        { id: "code", label: "Code" },
+        { id: "connections", label: `Connections (${callers.length + callees.length})` },
+        { id: "usage", label: `Clones & Unres (${similarFunctions.length + unresolvedCalls.length})` },
+      ];
 
   return (
     <aside
@@ -553,15 +799,15 @@ export function Inspector({
       style={{
         position: "relative",
         width,
-        maxWidth: "60vw",
         height: "100%",
-        background: "#0f172a",
-        borderLeft: "1px solid #1e293b",
+        background: "#171b24",
+        borderLeft: "1px solid #262d3d",
         display: "flex",
         flexDirection: "column",
         flexShrink: 0,
         overflow: "hidden",
         userSelect: isResizing ? "none" : undefined,
+        zIndex: 30,
       }}
     >
       {/* Left-edge drag resize handle */}
@@ -577,87 +823,118 @@ export function Inspector({
           left: 0,
           width: 6,
           cursor: "col-resize",
-          zIndex: 10,
-          background: isResizing ? "rgba(56, 189, 248, 0.35)" : "transparent",
+          zIndex: 20,
+          background: isResizing ? "rgba(96, 165, 250, 0.38)" : "transparent",
         }}
       />
-      {/* Header */}
+
+      {/* Opaque Sticky Header */}
       <div
         style={{
-          padding: "12px 14px",
-          borderBottom: "1px solid #1e293b",
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: 10,
+          padding: "12px 14px 10px",
+          background: "#171b24",
+          borderBottom: "1px solid #262d3d",
           flexShrink: 0,
+          zIndex: 15,
         }}
       >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                padding: "2px 6px",
-                borderRadius: 4,
-                background: kindStyle.bg,
-                color: kindStyle.fg,
-              }}
-            >
-              {node.type}
-            </span>
-            <h2
-              style={{
-                margin: 0,
-                fontSize: 15,
-                fontWeight: 700,
-                color: "#f8fafc",
-                wordBreak: "break-word",
-              }}
-            >
-              {node.name}
-            </h2>
-          </div>
-          {locationText && (
-            <div
-              style={{
-                marginTop: 4,
-                fontSize: 11,
-                color: "#94a3b8",
-                fontFamily: "monospace",
-                wordBreak: "break-all",
-              }}
-            >
-              {locationText}
-            </div>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close inspector"
+        <div
           style={{
-            background: "transparent",
-            border: "1px solid #334155",
-            borderRadius: 6,
-            color: "#94a3b8",
-            width: 26,
-            height: 26,
-            cursor: "pointer",
-            fontSize: 15,
-            lineHeight: "22px",
-            flexShrink: 0,
+            display: "flex",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            gap: 10,
           }}
         >
-          ×
-        </button>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  textTransform: "uppercase",
+                  padding: "2px 6px",
+                  borderRadius: 4,
+                  background: kindStyle.bg,
+                  color: kindStyle.fg,
+                }}
+              >
+                {node.type}
+              </span>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 14.5,
+                  fontWeight: 700,
+                  color: "#f8fafc",
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  wordBreak: "break-word",
+                }}
+              >
+                {node.name}
+              </h2>
+            </div>
+            {locationText && (
+              <div
+                style={{
+                  marginTop: 4,
+                  fontSize: 11,
+                  color: "#94a3b8",
+                  fontFamily: "monospace",
+                  wordBreak: "break-all",
+                }}
+              >
+                {locationText}
+              </div>
+            )}
+          </div>
+
+          <button type="button" onClick={onClose} aria-label="Close inspector" style={closeBtnStyle}>
+            <X size={14} />
+          </button>
+        </div>
+
+        {/* Section Pill Tabs */}
+        <div
+          role="tablist"
+          aria-label="Inspector sections"
+          style={{
+            display: "flex",
+            gap: 4,
+            marginTop: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                style={{
+                  padding: "4px 9px",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  borderRadius: 999,
+                  border: `1px solid ${active ? "#60a5fa" : "#262d3d"}`,
+                  background: active ? "rgba(96, 165, 250, 0.16)" : "#12151c",
+                  color: active ? "#93c5fd" : "#94a3b8",
+                  cursor: "pointer",
+                }}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Scrollable Body */}
       <div
+        className="dark-scroll"
         style={{
           flex: 1,
           minHeight: 0,
@@ -665,614 +942,874 @@ export function Inspector({
           padding: "12px 14px",
           display: "flex",
           flexDirection: "column",
-          gap: 16,
+          gap: 14,
         }}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {(node.type === "function" || node.type === "method") && (
-            <button
-              type="button"
-              onClick={() =>
-                isBlastRoot
-                  ? onClearBlastRadius?.()
-                  : onStartBlastRadius(node.id)
-              }
-              style={{
-                padding: "7px 12px",
-                borderRadius: 7,
-                border: isBlastRoot ? "1.5px solid #ef4444" : "1px solid #ef4444",
-                background: isBlastRoot
-                  ? "rgba(220, 38, 38, 0.28)"
-                  : "rgba(239, 68, 68, 0.14)",
-                color: isBlastRoot ? "#fecaca" : "#fca5a5",
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: "pointer",
-                textAlign: "center",
-              }}
-            >
-              {isBlastRoot ? "Hide blast radius" : "Show blast radius"}
-            </button>
-          )}
-
-          {node.path && (
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              {githubUrl && (
-                <a
-                  href={githubUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={deepLinkButtonStyle}
-                >
-                  Open in GitHub
-                </a>
-              )}
-
-              {showVsCodeButton && (
+        {activeTab === "overview" && (
+          <>
+            {/* Quick Actions */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {(node.type === "function" || node.type === "method") && (
                 <button
                   type="button"
-                  onClick={handleOpenVsCode}
-                  style={deepLinkButtonStyle}
+                  onClick={() =>
+                    isBlastRoot ? onClearBlastRadius?.() : onStartBlastRadius(node.id)
+                  }
+                  style={{
+                    padding: "7px 12px",
+                    borderRadius: 7,
+                    border: "1px solid #f87171",
+                    background: isBlastRoot
+                      ? "rgba(248, 113, 113, 0.24)"
+                      : "rgba(248, 113, 113, 0.12)",
+                    color: isBlastRoot ? "#fecaca" : "#fca5a5",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    textAlign: "center",
+                  }}
                 >
-                  Open in VS Code
+                  {isBlastRoot ? "Hide blast radius" : "Show blast radius"}
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={handleCopyPath}
-                style={deepLinkButtonStyle}
-              >
-                {copiedPath ? "Copied!" : "Copy path"}
-              </button>
+              {node.path && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  {githubUrl && (
+                    <a
+                      href={githubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={deepLinkButtonStyle}
+                    >
+                      Open in GitHub
+                    </a>
+                  )}
 
-              {localRoot && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleEditLocalRoot}
-                    title={`Local root: ${localRoot}`}
-                    style={subtleLinkButtonStyle}
-                  >
-                    Edit root
+                  {showVsCodeButton && (
+                    <button type="button" onClick={handleOpenVsCode} style={deepLinkButtonStyle}>
+                      Open in VS Code
+                    </button>
+                  )}
+
+                  <button type="button" onClick={handleCopyPath} style={deepLinkButtonStyle}>
+                    {copiedPath ? "Copied!" : "Copy path"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => saveLocalRoot("")}
-                    style={subtleLinkButtonStyle}
-                  >
-                    Clear
-                  </button>
-                </>
+
+                  {localRoot && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleEditLocalRoot}
+                        title={`Local root: ${localRoot}`}
+                        style={subtleLinkButtonStyle}
+                      >
+                        Edit root
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => saveLocalRoot("")}
+                        style={subtleLinkButtonStyle}
+                      >
+                        Clear
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
 
-        {/* Simplified Blast Radius Card */}
-        {blastResult && (
-          <section
-            aria-label="Blast radius details"
-            style={{
-              padding: "10px 12px",
-              borderRadius: 8,
-              border: "1px solid rgba(239, 68, 68, 0.45)",
-              background: "rgba(239, 68, 68, 0.08)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-            }}
-          >
-            <div style={{ fontSize: 12, color: "#e2e8f0", lineHeight: 1.45 }}>
-              Highlighting functions that directly or indirectly call{" "}
-              <strong>{blastGroups.rootName}</strong>.
+            {/* Simplified Blast Radius Card */}
+            {blastResult && (
+              <section
+                aria-label="Blast radius details"
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  border: "1px solid rgba(248, 113, 113, 0.45)",
+                  background: "rgba(248, 113, 113, 0.08)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <div style={{ fontSize: 12, color: "#e2e8f0", lineHeight: 1.45 }}>
+                  Highlighting functions that directly or indirectly call{" "}
+                  <strong style={{ fontFamily: "monospace" }}>{blastGroups.rootName}</strong>.
+                </div>
+
+                {blastResult.summary.functions === 0 ? (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "#fbbf24",
+                      background: "rgba(251, 191, 36, 0.1)",
+                      border: "1px solid rgba(251, 191, 36, 0.3)",
+                      borderRadius: 6,
+                      padding: "6px 8px",
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    No callers found for this symbol.
+                    {!confidenceFilter.possible &&
+                      ' Check Filters to enable "possible" calls.'}
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {[
+                      { title: "Direct callers", items: blastGroups.d1, color: "#fb923c" },
+                      {
+                        title: "Indirect callers",
+                        items: [...blastGroups.d2, ...blastGroups.d3Plus],
+                        color: "#fbbf24",
+                      },
+                    ]
+                      .filter((g) => g.items.length > 0)
+                      .map((group) => (
+                        <div key={group.title}>
+                          <div
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              textTransform: "uppercase",
+                              color: group.color,
+                              marginBottom: 4,
+                            }}
+                          >
+                            {group.title} ({group.items.length})
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            {group.items.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className="hover-row"
+                                onClick={() => onFocusNode(item.id)}
+                                style={rowButtonStyle}
+                                title={item.id}
+                              >
+                                <span style={monoRowTitleStyle}>{item.name}</span>
+                                <span
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 4,
+                                    fontSize: 10.5,
+                                    color: "#94a3b8",
+                                    fontFamily: "monospace",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <span style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {item.path ?? item.id}
+                                  </span>
+                                  <ChevronRight size={12} />
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {node.signature && (
+              <div
+                className="dark-scroll"
+                style={{
+                  padding: "7px 9px",
+                  borderRadius: 6,
+                  background: "#12151c",
+                  border: "1px solid #262d3d",
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fontSize: 11,
+                  color: "#e2e8f0",
+                  overflowX: "auto",
+                  whiteSpace: "pre",
+                }}
+              >
+                {node.signature}
+              </div>
+            )}
+
+            {node.docstring && (
+              <div style={{ fontSize: 12, color: "#cbd5e1", lineHeight: 1.5 }}>
+                {node.docstring}
+              </div>
+            )}
+
+            {/* Quick Summary Metrics */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 8,
+              }}
+            >
+              <MetricBox label="Lines of Code" value={node.loc != null ? String(node.loc) : "—"} />
+              <MetricBox
+                label={isContainerNode ? "Connections" : "Used by / Calls"}
+                value={
+                  isContainerNode
+                    ? String(connections.length)
+                    : `${callers.length} / ${callees.length}`
+                }
+              />
             </div>
 
-            {blastResult.summary.functions === 0 ? (
-              <div
-                style={{
-                  fontSize: 11,
-                  color: "#fde047",
-                  background: "rgba(234, 179, 8, 0.1)",
-                  border: "1px solid rgba(234, 179, 8, 0.3)",
-                  borderRadius: 6,
-                  padding: "6px 8px",
-                  lineHeight: 1.4,
-                }}
-              >
-                No callers found for this symbol.
-                {!confidenceFilter.possible &&
-                  ' Check Filters to enable "possible" calls.'}
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {[
-                  { title: "Direct callers", items: blastGroups.d1, color: "#fdba74" },
-                  {
-                    title: "Indirect callers",
-                    items: [...blastGroups.d2, ...blastGroups.d3Plus],
-                    color: "#fde047",
-                  },
-                ]
-                  .filter((g) => g.items.length > 0)
-                  .map((group) => (
-                    <div key={group.title}>
-                      <div
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          textTransform: "uppercase",
-                          color: group.color,
-                          marginBottom: 4,
-                        }}
-                      >
-                        {group.title} ({group.items.length})
-                      </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                        {group.items.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => onFocusNode(item.id)}
-                            style={rowButtonStyle}
-                            title={item.id}
-                          >
-                            <span style={rowTitleStyle}>{item.name}</span>
-                            <span
-                              style={{
-                                fontSize: 10,
-                                color: "#94a3b8",
-                                fontFamily: "monospace",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                maxWidth: 160,
-                                flexShrink: 0,
-                              }}
-                            >
-                              {item.path ?? item.id}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {node.signature && (
-          <div
-            style={{
-              padding: "6px 8px",
-              borderRadius: 6,
-              background: "#1e293b",
-              border: "1px solid #334155",
-              fontFamily: "monospace",
-              fontSize: 11,
-              color: "#e2e8f0",
-              overflowX: "auto",
-              whiteSpace: "pre",
-            }}
-          >
-            {node.signature}
-          </div>
-        )}
-
-        {node.docstring && (
-          <div style={{ fontSize: 12, color: "#cbd5e1", lineHeight: 1.5 }}>
-            {node.docstring}
-          </div>
-        )}
-
-        {/* Code Preview */}
-        <section>
-          <SectionTitle title="Source Preview" />
-          {node.code ? (
-            highlightedHtml ? (
-              <div
-                className="shiki-preview"
-                style={{
-                  borderRadius: 8,
-                  border: "1px solid #1e293b",
-                  overflow: "auto",
-                  maxHeight: 280,
-                  fontSize: 12,
-                }}
-                dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-              />
-            ) : (
-              <pre
-                style={{
-                  margin: 0,
-                  padding: 10,
-                  borderRadius: 8,
-                  border: "1px solid #1e293b",
-                  background: "#020617",
-                  color: "#e2e8f0",
-                  fontSize: 12,
-                  overflow: "auto",
-                  maxHeight: 280,
-                }}
-              >
-                {node.code}
-              </pre>
-            )
-          ) : (
-            <EmptyHint text="No source code snippet for this node." />
-          )}
-        </section>
-
-        {/* Connections table for files and folders; Callers/Callees/Unresolved/Similar for symbols */}
-        {node.type === "file" || node.type === "folder" ? (
-          <>
-            <section>
-            <SectionTitle title={`Connections (${connections.length})`} />
-            {connections.length === 0 ? (
-              <EmptyHint text="No incoming or outgoing connections." />
-            ) : (
-              <div
-                style={{
-                  border: "1px solid #1e293b",
-                  borderRadius: 8,
-                  overflow: "hidden",
-                  background: "#162033",
-                }}
-              >
-                <table
-                  style={{
-                    width: "100%",
-                    borderCollapse: "collapse",
-                    fontSize: 11,
-                  }}
-                >
-                  <thead>
-                    <tr
-                      style={{
-                        borderBottom: "1px solid #1e293b",
-                        background: "#0b1324",
-                        color: "#94a3b8",
-                        textAlign: "left",
-                      }}
-                    >
-                      <th style={thStyle}>File / Folder</th>
-                      <th style={thStyle}>Direction</th>
-                      <th style={thStyle}>Type</th>
-                      <th style={{ ...thStyle, textAlign: "right" }}>Count</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {connections.map((row) => {
-                      const peerKind = KIND_STYLES[row.peerType] ?? KIND_STYLES.file;
+            {!isContainerNode && (
+              <section>
+                <SectionTitle title={`Used by (${callers.length})`} />
+                {callers.length === 0 ? (
+                  <EmptyHint text="No incoming calls." />
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    {callers.slice(0, 6).map(({ edge, peer }, idx) => {
+                      const badge = CONFIDENCE_STYLES[edge.confidence];
+                      const ownerFile = shortFileName(peer?.path ?? edge.src.split("::")[0]);
                       return (
-                        <tr
-                          key={row.key}
-                          style={{ borderBottom: "1px solid #1e293b" }}
+                        <button
+                          key={`${edge.src}-${edge.line}-${idx}`}
+                          type="button"
+                          className="hover-row"
+                          onClick={() => onFocusNode(edge.src)}
+                          style={rowButtonStyle}
                         >
-                          <td style={tdStyle}>
-                            <button
-                              type="button"
-                              onClick={() => onFocusNode(row.peerId)}
-                              title={row.peerId}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 5,
-                                background: "transparent",
-                                border: "none",
-                                padding: 0,
-                                color: "#7dd3fc",
-                                fontSize: 11,
-                                fontWeight: 600,
-                                cursor: "pointer",
-                                maxWidth: 165,
-                              }}
-                            >
-                              <span
-                                style={{
-                                  fontSize: 9,
-                                  fontWeight: 700,
-                                  textTransform: "uppercase",
-                                  padding: "1px 4px",
-                                  borderRadius: 3,
-                                  background: peerKind.bg,
-                                  color: peerKind.fg,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {row.peerType}
-                              </span>
-                              <span
-                                style={{
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {row.peerName}
-                              </span>
-                            </button>
-                          </td>
-                          <td style={{ ...tdStyle, color: row.direction === "Incoming" ? "#86efac" : "#93c5fd" }}>
-                            {row.direction}
-                          </td>
-                          <td style={{ ...tdStyle, color: "#cbd5e1" }}>{row.edgeType}</td>
-                          <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700, color: "#f8fafc" }}>
-                            {row.count}
-                          </td>
-                        </tr>
+                          <span style={monoRowTitleStyle}>{peer?.name ?? edge.src}</span>
+                          <span style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                            <span style={{ ...pillStyle, ...badge }}>{edge.confidence}</span>
+                            <span style={lineChipStyle}>
+                              {ownerFile}:{edge.line}
+                            </span>
+                            <ChevronRight size={12} style={{ color: "#64748b" }} />
+                          </span>
+                        </button>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-            {node.type === "file" && (
-              <section>
-                <SectionTitle title="Cross-File Symbol Usage" />
-                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  <div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: "#86efac",
-                        marginBottom: 6,
-                      }}
-                    >
-                      Used in other files ({crossFileIncoming.length})
-                    </div>
-                    {crossFileIncoming.length === 0 ? (
-                      <EmptyHint text="No incoming imports or calls from other files." />
-                    ) : (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                        {crossFileIncoming.map((item) => (
-                          <button
-                            key={item.key}
-                            type="button"
-                            onClick={() => onFocusNode(item.peerSymbolId)}
-                            style={rowButtonStyle}
-                            title={`${item.peerSymbolId}${item.line != null ? ` (L${item.line})` : ""}`}
-                          >
-                            <span style={{ fontSize: 11, color: "#e2e8f0", textAlign: "left" }}>
-                              {item.kind === "imports" ? (
-                                <>
-                                  <span style={{ color: "#86efac" }}>←</span> imported by{" "}
-                                  <span style={{ color: "#7dd3fc" }}>{item.peerFileLabel}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <strong>{item.localSymbolName}</strong>{" "}
-                                  <span style={{ color: "#86efac" }}>←</span> called by{" "}
-                                  <span style={{ color: "#7dd3fc" }}>{item.peerSymbolName}</span>{" "}
-                                  <span style={{ color: "#94a3b8" }}>in {item.peerFileLabel}</span>
-                                </>
-                              )}
-                            </span>
-                            {item.line != null && <span style={lineStyle}>L{item.line}</span>}
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
-
-                  <div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: "#93c5fd",
-                        marginBottom: 6,
-                      }}
-                    >
-                      Uses other files ({crossFileOutgoing.length})
-                    </div>
-                    {crossFileOutgoing.length === 0 ? (
-                      <EmptyHint text="No outgoing imports or calls to other files." />
-                    ) : (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                        {crossFileOutgoing.map((item) => (
-                          <button
-                            key={item.key}
-                            type="button"
-                            onClick={() => onFocusNode(item.peerSymbolId)}
-                            style={rowButtonStyle}
-                            title={`${item.peerSymbolId}${item.line != null ? ` (L${item.line})` : ""}`}
-                          >
-                            <span style={{ fontSize: 11, color: "#e2e8f0", textAlign: "left" }}>
-                              {item.kind === "imports" ? (
-                                <>
-                                  <span style={{ color: "#93c5fd" }}>→</span> imports{" "}
-                                  <span style={{ color: "#7dd3fc" }}>{item.peerFileLabel}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <strong>{item.localSymbolName}</strong>{" "}
-                                  <span style={{ color: "#93c5fd" }}>→</span> calls{" "}
-                                  <span style={{ color: "#7dd3fc" }}>{item.peerSymbolName}</span>{" "}
-                                  <span style={{ color: "#94a3b8" }}>in {item.peerFileLabel}</span>
-                                </>
-                              )}
-                            </span>
-                            {item.line != null && <span style={lineStyle}>L{item.line}</span>}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                )}
               </section>
             )}
           </>
-        ) : (
+        )}
+
+        {activeTab === "code" && (
+          <section>
+            <SectionTitle title="Source Preview" />
+            {node.code ? (
+              highlightedHtml ? (
+                <div
+                  className="shiki-preview dark-scroll"
+                  style={{
+                    borderRadius: 8,
+                    border: "1px solid #262d3d",
+                    overflow: "auto",
+                    maxHeight: "65vh",
+                    fontSize: 12,
+                  }}
+                  dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                />
+              ) : (
+                <pre
+                  className="dark-scroll"
+                  style={{
+                    margin: 0,
+                    padding: 10,
+                    borderRadius: 8,
+                    border: "1px solid #262d3d",
+                    background: "#12151c",
+                    color: "#e2e8f0",
+                    fontSize: 12,
+                    overflow: "auto",
+                    maxHeight: "65vh",
+                  }}
+                >
+                  {node.code}
+                </pre>
+              )
+            ) : (
+              <EmptyHint text="No source code snippet stored for this node (expand a symbol or function to view its source)." />
+            )}
+          </section>
+        )}
+
+        {activeTab === "connections" && (
           <>
-            {/* Used by */}
-            <section>
-              <SectionTitle title={`Used by (${callers.length})`} />
-              {callers.length === 0 ? (
-                <EmptyHint text="No incoming calls." />
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {callers.map(({ edge, peer }, idx) => {
-                    const badge = CONFIDENCE_STYLES[edge.confidence];
-                    return (
-                      <button
-                        key={`${edge.src}-${edge.line}-${idx}`}
-                        type="button"
-                        onClick={() => onFocusNode(edge.src)}
-                        style={rowButtonStyle}
-                      >
-                        <span style={rowTitleStyle}>{peer?.name ?? edge.src}</span>
-                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <span style={{ ...pillStyle, background: badge.bg, color: badge.fg }}>
-                            {edge.confidence}
-                          </span>
-                          <span style={lineStyle}>L{edge.line}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            {isContainerNode ? (
+              <>
+              <section>
+                <SectionTitle title={`Connections (${connections.length})`} />
+                {connections.length === 0 ? (
+                  <EmptyHint text="No incoming or outgoing connections." />
+                ) : (
+                  <div
+                    style={{
+                      border: "1px solid #262d3d",
+                      borderRadius: 8,
+                      overflow: "hidden",
+                      background: "#12151c",
+                    }}
+                  >
+                    <table
+                      style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        fontSize: 11,
+                      }}
+                    >
+                      <thead>
+                        <tr
+                          style={{
+                            borderBottom: "1px solid #262d3d",
+                            background: "#1e2330",
+                            color: "#94a3b8",
+                            textAlign: "left",
+                          }}
+                        >
+                          <SortHeader
+                            label="File / Folder"
+                            active={sortCol === "peer"}
+                            asc={sortAsc}
+                            onClick={() => handleSortClick("peer")}
+                          />
+                          <SortHeader
+                            label="Direction"
+                            active={sortCol === "direction"}
+                            asc={sortAsc}
+                            onClick={() => handleSortClick("direction")}
+                          />
+                          <SortHeader
+                            label="Type"
+                            active={sortCol === "type"}
+                            asc={sortAsc}
+                            onClick={() => handleSortClick("type")}
+                          />
+                          <SortHeader
+                            label="Count"
+                            active={sortCol === "count"}
+                            asc={sortAsc}
+                            align="right"
+                            onClick={() => handleSortClick("count")}
+                          />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortedConnections.map((row) => {
+                          const peerKind = KIND_STYLES[row.peerType] ?? KIND_STYLES.file;
+                          const isIncoming = row.direction === "Incoming";
+                          return (
+                            <tr
+                              key={row.key}
+                              className="hover-row"
+                              style={{ borderBottom: "1px solid #202636" }}
+                            >
+                              <td style={tdStyle}>
+                                <button
+                                  type="button"
+                                  onClick={() => onFocusNode(row.peerId)}
+                                  title={row.peerId}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 5,
+                                    background: "transparent",
+                                    border: "none",
+                                    padding: 0,
+                                    color: "#e2e8f0",
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                    cursor: "pointer",
+                                    maxWidth: 155,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontSize: 9,
+                                      fontWeight: 700,
+                                      textTransform: "uppercase",
+                                      padding: "1px 4px",
+                                      borderRadius: 3,
+                                      background: peerKind.bg,
+                                      color: peerKind.fg,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {row.peerType}
+                                  </span>
+                                  <span
+                                    style={{
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {row.peerName}
+                                  </span>
+                                </button>
+                              </td>
+                              <td
+                                style={{
+                                  ...tdStyle,
+                                  fontWeight: 600,
+                                  color: isIncoming ? "#34d399" : "#60a5fa",
+                                }}
+                              >
+                                {row.direction}
+                              </td>
+                              <td style={{ ...tdStyle, color: "#cbd5e1" }}>{row.edgeType}</td>
+                              <td
+                                style={{
+                                  ...tdStyle,
+                                  textAlign: "right",
+                                  fontWeight: 700,
+                                  fontFamily: "monospace",
+                                  color: "#f8fafc",
+                                }}
+                              >
+                                {row.count}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
 
-            {/* Calls */}
-            <section>
-              <SectionTitle title={`Calls (${callees.length})`} />
-              {callees.length === 0 ? (
-                <EmptyHint text="No outgoing calls." />
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {callees.map(({ edge, peer }, idx) => {
-                    const badge = CONFIDENCE_STYLES[edge.confidence];
-                    return (
-                      <button
-                        key={`${edge.dst}-${edge.line}-${idx}`}
-                        type="button"
-                        onClick={() => onFocusNode(edge.dst)}
-                        style={rowButtonStyle}
-                      >
-                        <span style={rowTitleStyle}>{peer?.name ?? edge.dst}</span>
-                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <span style={{ ...pillStyle, background: badge.bg, color: badge.fg }}>
-                            {edge.confidence}
-                          </span>
-                          <span style={lineStyle}>L{edge.line}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Unresolved calls */}
-            <section>
-              <SectionTitle title={`Unresolved Calls (${unresolvedCalls.length})`} />
-              {unresolvedCalls.length === 0 ? (
-                <EmptyHint text="No unresolved calls." />
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {unresolvedCalls.map((u, idx) => {
-                    const badge = REASON_STYLES[u.reason];
-                    return (
+              {node.type === "file" ? (
+                <section>
+                  <SectionTitle
+                    title={`Cross-File Symbol Usage (${groupedIncomingUsage.length + groupedOutgoingUsage.length})`}
+                  />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div>
                       <div
-                        key={`${u.expr}-${u.line}-${idx}`}
                         style={{
-                          ...rowButtonStyle,
-                          cursor: "default",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "#34d399",
+                          marginBottom: 6,
                         }}
                       >
-                        <span style={{ ...rowTitleStyle, fontFamily: "monospace" }}>{u.expr}</span>
-                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <span style={{ ...pillStyle, background: badge.bg, color: badge.fg }}>
-                            {u.reason}
-                          </span>
-                          <span style={lineStyle}>L{u.line}</span>
-                        </span>
+                        Used in other files ({groupedIncomingUsage.length})
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                      {groupedIncomingUsage.length === 0 ? (
+                        <EmptyHint text="No incoming imports or calls from other files." />
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          {groupedIncomingUsage.map((row) => (
+                            <UsageGroupCard
+                              key={row.key}
+                              row={row}
+                              direction="incoming"
+                              onFocusNode={onFocusNode}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
 
-            {/* Similar functions */}
-            <section>
-              <SectionTitle title={`Similar Functions (${similarFunctions.length})`} />
-              {similarFunctions.length === 0 ? (
-                <EmptyHint text="No similar functions detected." />
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {similarFunctions.map((sim) => {
-                    const badge = CLONE_STYLES[sim.cloneType];
-                    const pct = Math.round(sim.similarity * 100);
-                    return (
-                      <div key={sim.peerId} style={{ ...rowButtonStyle, cursor: "default" }}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectNode(sim.peerId)}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            padding: 0,
-                            color: "#7dd3fc",
-                            fontSize: 12,
-                            fontWeight: 500,
-                            textAlign: "left",
-                            cursor: "pointer",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                          title={sim.peerId}
-                        >
-                          {sim.peer?.name ?? sim.peerId}
-                        </button>
-                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <span style={{ fontSize: 11, color: "#cbd5e1", fontWeight: 600 }}>
-                            {pct}%
-                          </span>
-                          <span style={{ ...pillStyle, background: badge.bg, color: badge.fg }}>
-                            {sim.cloneType}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenCompare(
-                                node.id,
-                                sim.peerId,
-                                sim.similarity,
-                                sim.cloneType
-                              )
-                            }
-                            style={{
-                              padding: "2px 7px",
-                              fontSize: 10,
-                              fontWeight: 600,
-                              borderRadius: 4,
-                              border: "1px solid #7e22ce",
-                              background: "rgba(168, 85, 247, 0.18)",
-                              color: "#e9d5ff",
-                              cursor: "pointer",
-                            }}
-                          >
-                            Compare
-                          </button>
-                        </span>
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: "#60a5fa",
+                          marginBottom: 6,
+                        }}
+                      >
+                        Uses other files ({groupedOutgoingUsage.length})
                       </div>
-                    );
-                  })}
-                </div>
+                      {groupedOutgoingUsage.length === 0 ? (
+                        <EmptyHint text="No outgoing imports or calls to other files." />
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          {groupedOutgoingUsage.map((row) => (
+                            <UsageGroupCard
+                              key={row.key}
+                              row={row}
+                              direction="outgoing"
+                              onFocusNode={onFocusNode}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              ) : (
+                <section>
+                  <SectionTitle title="Cross-File Symbol Usage" />
+                  <EmptyHint text="Select a specific file inside this folder to view per-symbol cross-file usage." />
+                </section>
               )}
-            </section>
+              </>
+            ) : (
+              <>
+                <section>
+                  <SectionTitle title={`Used by (${callers.length})`} />
+                  {callers.length === 0 ? (
+                    <EmptyHint text="No incoming calls." />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {callers.map(({ edge, peer }, idx) => {
+                        const badge = CONFIDENCE_STYLES[edge.confidence];
+                        const ownerFile = shortFileName(peer?.path ?? edge.src.split("::")[0]);
+                        return (
+                          <button
+                            key={`${edge.src}-${edge.line}-${idx}`}
+                            type="button"
+                            className="hover-row"
+                            onClick={() => onFocusNode(edge.src)}
+                            style={rowButtonStyle}
+                          >
+                            <span style={monoRowTitleStyle}>{peer?.name ?? edge.src}</span>
+                            <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                              <span style={{ ...pillStyle, ...badge }}>{edge.confidence}</span>
+                              <span style={lineChipStyle}>
+                                {ownerFile}:{edge.line}
+                              </span>
+                              <ChevronRight size={12} style={{ color: "#64748b" }} />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section>
+                  <SectionTitle title={`Calls (${callees.length})`} />
+                  {callees.length === 0 ? (
+                    <EmptyHint text="No outgoing calls." />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {callees.map(({ edge, peer }, idx) => {
+                        const badge = CONFIDENCE_STYLES[edge.confidence];
+                        const ownerFile = shortFileName(node.path);
+                        return (
+                          <button
+                            key={`${edge.dst}-${edge.line}-${idx}`}
+                            type="button"
+                            className="hover-row"
+                            onClick={() => onFocusNode(edge.dst)}
+                            style={rowButtonStyle}
+                          >
+                            <span style={monoRowTitleStyle}>{peer?.name ?? edge.dst}</span>
+                            <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                              <span style={{ ...pillStyle, ...badge }}>{edge.confidence}</span>
+                              <span style={lineChipStyle}>
+                                {ownerFile}:{edge.line}
+                              </span>
+                              <ChevronRight size={12} style={{ color: "#64748b" }} />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
+          </>
+        )}
+
+        {activeTab === "usage" && !isContainerNode && (
+          <>
+                <section>
+                  <SectionTitle title={`Unresolved Calls (${unresolvedCalls.length})`} />
+                  {unresolvedCalls.length === 0 ? (
+                    <EmptyHint text="No unresolved calls." />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {unresolvedCalls.map((u, idx) => {
+                        const badge = REASON_STYLES[u.reason];
+                        return (
+                          <div
+                            key={`${u.expr}-${u.line}-${idx}`}
+                            style={{ ...rowButtonStyle, cursor: "default" }}
+                          >
+                            <span style={monoRowTitleStyle}>{u.expr}</span>
+                            <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                              <span style={{ ...pillStyle, ...badge }}>{u.reason}</span>
+                              <span style={lineChipStyle}>
+                                {shortFileName(node.path)}:{u.line}
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section>
+                  <SectionTitle title={`Similar Functions (${similarFunctions.length})`} />
+                  {similarFunctions.length === 0 ? (
+                    <EmptyHint text="No similar functions detected." />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {similarFunctions.map((sim) => {
+                        const badge = CLONE_STYLES[sim.cloneType];
+                        const pct = Math.round(sim.similarity * 100);
+                        return (
+                          <div key={sim.peerId} className="hover-row" style={{ ...rowButtonStyle, cursor: "default" }}>
+                            <button
+                              type="button"
+                              onClick={() => onFocusNode(sim.peerId)}
+                              style={{
+                                background: "transparent",
+                                border: "none",
+                                padding: 0,
+                                color: "#93c5fd",
+                                fontSize: 12,
+                                fontWeight: 600,
+                                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                textAlign: "left",
+                                cursor: "pointer",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                              title={sim.peerId}
+                            >
+                              {sim.peer?.name ?? sim.peerId}
+                            </button>
+                            <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                              <span style={{ fontSize: 11, color: "#cbd5e1", fontWeight: 600 }}>
+                                {pct}%
+                              </span>
+                              <span style={{ ...pillStyle, ...badge }}>{sim.cloneType}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenCompare(
+                                    node.id,
+                                    sim.peerId,
+                                    sim.similarity,
+                                    sim.cloneType
+                                  )
+                                }
+                                style={{
+                                  padding: "2px 7px",
+                                  fontSize: 10,
+                                  fontWeight: 600,
+                                  borderRadius: 4,
+                                  border: "1px solid #a855f7",
+                                  background: "rgba(192, 132, 252, 0.16)",
+                                  color: "#e9d5ff",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Compare
+                              </button>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
           </>
         )}
       </div>
     </aside>
+  );
+}
+
+function UsageGroupCard({
+  row,
+  direction,
+  onFocusNode,
+}: {
+  row: GroupedUsageRow;
+  direction: "incoming" | "outgoing";
+  onFocusNode: (nodeId: string) => void;
+}) {
+  const arrowColor = direction === "incoming" ? "#34d399" : "#60a5fa";
+  const arrowChar = direction === "incoming" ? "←" : "→";
+  const verb =
+    row.kind === "imports"
+      ? direction === "incoming"
+        ? "imported by"
+        : "imports"
+      : direction === "incoming"
+      ? "called by"
+      : "calls";
+
+  return (
+    <div
+      className="hover-row"
+      style={{
+        padding: "7px 9px",
+        borderRadius: 6,
+        border: "1px solid #262d3d",
+        background: "#12151c",
+        display: "flex",
+        flexDirection: "column",
+        gap: 6,
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => onFocusNode(row.peerSymbolId)}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          width: "100%",
+          background: "transparent",
+          border: "none",
+          padding: 0,
+          cursor: "pointer",
+          textAlign: "left",
+        }}
+      >
+        <span
+          style={{
+            fontSize: 11.5,
+            color: "#e2e8f0",
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {row.kind === "imports" ? (
+            <>
+              <span style={{ color: arrowColor, fontWeight: 700 }}>{arrowChar}</span> {verb}{" "}
+              <span style={{ color: "#e2e8f0", fontWeight: 600 }}>{row.peerFileLabel}</span>
+            </>
+          ) : (
+            <>
+              <strong style={{ color: "#f8fafc" }}>{row.localSymbolName}</strong>{" "}
+              <span style={{ color: arrowColor, fontWeight: 700 }}>{arrowChar}</span> {verb}{" "}
+              <span style={{ color: "#93c5fd" }}>{row.peerSymbolName}</span>{" "}
+              <span style={{ color: "#94a3b8" }}>in {row.peerFileLabel}</span>
+            </>
+          )}
+        </span>
+
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+          {row.lines.length > 1 && (
+            <span
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                padding: "1px 5px",
+                borderRadius: 4,
+                background: "rgba(96, 165, 250, 0.16)",
+                color: "#93c5fd",
+                fontFamily: "monospace",
+              }}
+            >
+              ×{row.lines.length}
+            </span>
+          )}
+          <ChevronRight size={12} style={{ color: "#64748b" }} />
+        </span>
+      </button>
+
+      {row.lines.length > 0 && (
+        <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+          {row.lines.map((ln) => (
+            <button
+              key={ln}
+              type="button"
+              onClick={() => onFocusNode(row.peerSymbolId)}
+              style={{
+                ...lineChipStyle,
+                cursor: "pointer",
+              }}
+              title={`Jump to ${row.peerSymbolId}`}
+            >
+              {row.ownerFileLabel}:{ln}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SortHeader({
+  label,
+  active,
+  asc,
+  align = "left",
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  asc: boolean;
+  align?: "left" | "right";
+  onClick: () => void;
+}) {
+  return (
+    <th style={{ ...thStyle, textAlign: align }}>
+      <button
+        type="button"
+        onClick={onClick}
+        style={{
+          background: "transparent",
+          border: "none",
+          padding: 0,
+          color: active ? "#f8fafc" : "#94a3b8",
+          fontSize: 10,
+          fontWeight: 700,
+          textTransform: "uppercase",
+          letterSpacing: "0.04em",
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 3,
+        }}
+      >
+        <span>{label}</span>
+        <span style={{ fontSize: 8 }}>{active ? (asc ? "▲" : "▼") : "▾"}</span>
+      </button>
+    </th>
+  );
+}
+
+function MetricBox({ label, value }: { label: string; value: string }) {
+  return (
+    <div
+      style={{
+        padding: "8px 10px",
+        borderRadius: 7,
+        background: "#12151c",
+        border: "1px solid #262d3d",
+      }}
+    >
+      <div
+        style={{
+          fontSize: 9.5,
+          fontWeight: 700,
+          textTransform: "uppercase",
+          letterSpacing: "0.05em",
+          color: "#64748b",
+        }}
+      >
+        {label}
+      </div>
+      <div
+        style={{
+          marginTop: 2,
+          fontSize: 14,
+          fontWeight: 700,
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: "#f8fafc",
+        }}
+      >
+        {value}
+      </div>
+    </div>
   );
 }
 
@@ -1281,7 +1818,7 @@ function SectionTitle({ title }: { title: string }) {
     <h3
       style={{
         margin: "0 0 8px 0",
-        fontSize: 11,
+        fontSize: 10.5,
         fontWeight: 700,
         textTransform: "uppercase",
         letterSpacing: "0.05em",
@@ -1294,8 +1831,22 @@ function SectionTitle({ title }: { title: string }) {
 }
 
 function EmptyHint({ text }: { text: string }) {
-  return <div style={{ fontSize: 12, color: "#64748b" }}>{text}</div>;
+  return <div style={{ fontSize: 12, color: "#64748b", lineHeight: 1.4 }}>{text}</div>;
 }
+
+const closeBtnStyle: React.CSSProperties = {
+  background: "#12151c",
+  border: "1px solid #262d3d",
+  borderRadius: 6,
+  color: "#94a3b8",
+  width: 26,
+  height: 26,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  flexShrink: 0,
+};
 
 const rowButtonStyle: React.CSSProperties = {
   display: "flex",
@@ -1305,16 +1856,17 @@ const rowButtonStyle: React.CSSProperties = {
   width: "100%",
   padding: "7px 9px",
   borderRadius: 6,
-  border: "1px solid #1e293b",
-  background: "#162033",
+  border: "1px solid #262d3d",
+  background: "#12151c",
   color: "#e2e8f0",
   cursor: "pointer",
   textAlign: "left",
 };
 
-const rowTitleStyle: React.CSSProperties = {
+const monoRowTitleStyle: React.CSSProperties = {
   fontSize: 12,
   fontWeight: 500,
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
@@ -1327,10 +1879,15 @@ const pillStyle: React.CSSProperties = {
   borderRadius: 4,
 };
 
-const lineStyle: React.CSSProperties = {
+const lineChipStyle: React.CSSProperties = {
   fontSize: 10,
-  color: "#64748b",
-  fontFamily: "monospace",
+  fontWeight: 600,
+  color: "#cbd5e1",
+  background: "#1e2330",
+  border: "1px solid #262d3d",
+  borderRadius: 4,
+  padding: "1px 5px",
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
 };
 
 const deepLinkButtonStyle: React.CSSProperties = {
@@ -1338,8 +1895,8 @@ const deepLinkButtonStyle: React.CSSProperties = {
   fontSize: 11,
   fontWeight: 600,
   borderRadius: 6,
-  border: "1px solid #334155",
-  background: "#1e293b",
+  border: "1px solid #323b4f",
+  background: "#1e2330",
   color: "#e2e8f0",
   textDecoration: "none",
   cursor: "pointer",
@@ -1356,14 +1913,10 @@ const subtleLinkButtonStyle: React.CSSProperties = {
 };
 
 const thStyle: React.CSSProperties = {
-  padding: "6px 8px",
-  fontSize: 10,
-  fontWeight: 700,
-  textTransform: "uppercase",
-  letterSpacing: "0.04em",
+  padding: "6px 7px",
 };
 
 const tdStyle: React.CSSProperties = {
-  padding: "6px 8px",
+  padding: "6px 7px",
   verticalAlign: "middle",
 };

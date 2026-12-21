@@ -1,51 +1,71 @@
-import { useEffect, useRef, useState } from "react";
-import type { ConfidenceFilter } from "../store";
-import type { CallConfidence, GraphPayload } from "../types";
-import { RepoPicker } from "./RepoPicker";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Copy,
+  Eye,
+  ExternalLink,
+  Flame,
+  FolderGit2,
+  Maximize2,
+  RotateCcw,
+  SlidersHorizontal,
+} from "lucide-react";
+import type { ConfidenceFilter, GraphViewMode } from "../store";
+import type { CallConfidence, GraphNode, GraphPayload } from "../types";
 import { SearchBox } from "./SearchBox";
 
 export interface TopBarProps {
   graph: GraphPayload | null;
+  drillScopeId: string | null;
+  viewMode: GraphViewMode;
+  selectedNode: GraphNode | null;
   confidenceFilter: ConfidenceFilter;
   similarityThreshold: number;
   showTests: boolean;
   showExternal: boolean;
-  expandedCount: number;
+  hasSimilarForSelected: boolean;
+  onDrillInto: (scopeId: string | null) => void;
   onToggleConfidence: (key: CallConfidence) => void;
   onSimilarityChange: (value: number) => void;
   onToggleShowTests: () => void;
   onToggleShowExternal: () => void;
   onCollapseAll: () => void;
-  onExpandAll: () => void;
+  onFitView: () => void;
   onFocusNode: (nodeId: string) => void;
-  onSelectDemo: (name: string) => void;
-  onGraphLoaded: (payload: GraphPayload) => void;
-  onBackendSlow: () => void;
+  onInspectSelected: () => void;
+  onStartBlastRadius: (nodeId: string) => void;
+  onCompareSelected: () => void;
+  onOpenVsCodeSelected: () => void;
 }
 
 const CONFIDENCE_OPTIONS: Array<{ key: CallConfidence; color: string }> = [
-  { key: "certain", color: "#22c55e" },
-  { key: "likely", color: "#eab308" },
-  { key: "possible", color: "#f97316" },
+  { key: "certain", color: "#34d399" },
+  { key: "likely", color: "#fbbf24" },
+  { key: "possible", color: "#f87171" },
 ];
 
 export function TopBar({
   graph,
+  drillScopeId,
+  viewMode,
+  selectedNode,
   confidenceFilter,
   similarityThreshold,
   showTests,
   showExternal,
-  expandedCount,
+  hasSimilarForSelected,
+  onDrillInto,
   onToggleConfidence,
   onSimilarityChange,
   onToggleShowTests,
   onToggleShowExternal,
   onCollapseAll,
-  onExpandAll,
+  onFitView,
   onFocusNode,
-  onSelectDemo,
-  onGraphLoaded,
-  onBackendSlow,
+  onInspectSelected,
+  onStartBlastRadius,
+  onCompareSelected,
+  onOpenVsCodeSelected,
 }: TopBarProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersRef = useRef<HTMLDivElement>(null);
@@ -69,6 +89,26 @@ export function TopBar({
     };
   }, []);
 
+  const breadcrumbs = useMemo(() => {
+    if (!graph) return [];
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const trail: Array<{ id: string | null; label: string }> = [];
+    if (drillScopeId) {
+      let cur: string | null | undefined = drillScopeId;
+      const seen = new Set<string>();
+      const parts: Array<{ id: string | null; label: string }> = [];
+      while (cur && cur !== "dir:." && !seen.has(cur)) {
+        seen.add(cur);
+        const n = byId.get(cur);
+        if (!n) break;
+        parts.unshift({ id: n.id, label: n.name });
+        cur = n.parent;
+      }
+      trail.push(...parts);
+    }
+    return trail;
+  }, [graph, drillScopeId]);
+
   const activeFilterCount =
     (!confidenceFilter.certain ? 1 : 0) +
     (!confidenceFilter.likely ? 1 : 0) +
@@ -77,198 +117,331 @@ export function TopBar({
     (showTests ? 1 : 0) +
     (showExternal ? 1 : 0);
 
+  const canBlast =
+    selectedNode != null &&
+    (selectedNode.type === "function" || selectedNode.type === "method");
+  const canVsCode = selectedNode != null && Boolean(selectedNode.path);
+
   return (
     <header
       style={{
-        minHeight: 48,
-        padding: "6px 14px",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        flexWrap: "wrap",
-        gap: 10,
-        borderBottom: "1px solid #1e293b",
-        background: "#0f172a",
+        background: "#171b24",
+        borderBottom: "1px solid #262d3d",
         position: "relative",
         zIndex: 40,
         flexShrink: 0,
       }}
     >
-      {/* Left: Title + RepoPicker + Search */}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", minWidth: 0 }}>
-        <span style={{ fontWeight: 700, fontSize: 15, color: "#f8fafc" }}>
-          Trace-Twin-Coder
-        </span>
-
-        <RepoPicker
-          currentRepoName={graph?.repo.name ?? null}
-          currentSource={graph?.repo.source ?? null}
-          onSelectDemo={onSelectDemo}
-          onGraphLoaded={onGraphLoaded}
-          onBackendSlow={onBackendSlow}
-        />
-
-        {graph && (
-          <SearchBox
-            nodes={graph.nodes}
-            showTests={showTests}
-            showExternal={showExternal}
-            onSelectNode={onFocusNode}
-          />
-        )}
-      </div>
-
-      {/* Right: Filters Popover + Collapse/Expand All */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <div ref={filtersRef} style={{ position: "relative" }}>
+      {/* Upper Row: Breadcrumbs + Search + Filters */}
+      <div
+        style={{
+          height: 46,
+          padding: "0 14px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          borderBottom: "1px solid #202636",
+        }}
+      >
+        {/* Breadcrumb trail */}
+        <nav
+          aria-label="Breadcrumb"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            minWidth: 0,
+            overflow: "hidden",
+          }}
+        >
           <button
             type="button"
-            onClick={() => setFiltersOpen((v) => !v)}
-            aria-expanded={filtersOpen}
+            onClick={() => onDrillInto(null)}
             style={{
               display: "inline-flex",
               alignItems: "center",
               gap: 6,
-              padding: "5px 10px",
-              fontSize: 12,
+              padding: "3px 7px",
+              borderRadius: 5,
+              border: "none",
+              background: drillScopeId === null ? "rgba(96, 165, 250, 0.14)" : "transparent",
+              color: drillScopeId === null ? "#f8fafc" : "#94a3b8",
+              fontSize: 13,
               fontWeight: 600,
-              borderRadius: 6,
-              border: `1px solid ${filtersOpen || activeFilterCount > 0 ? "#38bdf8" : "#334155"}`,
-              background: filtersOpen ? "rgba(56, 189, 248, 0.14)" : "#1e293b",
-              color: "#e2e8f0",
               cursor: "pointer",
+              whiteSpace: "nowrap",
             }}
           >
-            <span>Filters</span>
-            {activeFilterCount > 0 && (
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: "0px 5px",
-                  borderRadius: 999,
-                  background: "#38bdf8",
-                  color: "#0b1020",
-                  lineHeight: "15px",
-                }}
-              >
-                {activeFilterCount}
-              </span>
-            )}
-            <span style={{ fontSize: 10, color: "#94a3b8" }}>▾</span>
+            <FolderGit2 size={14} style={{ color: "#60a5fa" }} />
+            <span>{graph?.repo.name ?? "Repository"}</span>
           </button>
 
-          {filtersOpen && (
-            <div
-              role="dialog"
-              aria-label="Graph Filters"
-              style={{
-                position: "absolute",
-                top: "calc(100% + 6px)",
-                right: 0,
-                width: 280,
-                background: "#0f172a",
-                border: "1px solid #334155",
-                borderRadius: 10,
-                padding: 12,
-                boxShadow: "0 16px 32px rgba(2, 6, 23, 0.8)",
-                zIndex: 60,
-                display: "flex",
-                flexDirection: "column",
-                gap: 12,
-              }}
-            >
-              <div>
-                <div style={popoverLabelStyle}>Call Confidence</div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  {CONFIDENCE_OPTIONS.map(({ key, color }) => {
-                    const active = confidenceFilter[key];
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => onToggleConfidence(key)}
-                        aria-pressed={active}
-                        style={{
-                          flex: 1,
-                          padding: "4px 8px",
-                          fontSize: 11,
-                          fontWeight: 600,
-                          borderRadius: 5,
-                          border: `1px solid ${active ? color : "#334155"}`,
-                          background: active ? "rgba(30, 41, 59, 0.95)" : "transparent",
-                          color: active ? color : "#64748b",
-                          cursor: "pointer",
-                        }}
-                      >
-                        {key}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div
+          {breadcrumbs.map((crumb, idx) => {
+            const isLast = idx === breadcrumbs.length - 1;
+            return (
+              <div
+                key={crumb.id ?? crumb.label}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}
+              >
+                <ChevronRight size={13} style={{ color: "#475569", flexShrink: 0 }} />
+                <button
+                  type="button"
+                  onClick={() => onDrillInto(crumb.id)}
                   style={{
-                    ...popoverLabelStyle,
-                    display: "flex",
-                    justifyContent: "space-between",
+                    padding: "3px 7px",
+                    borderRadius: 5,
+                    border: "none",
+                    background: isLast ? "rgba(96, 165, 250, 0.14)" : "transparent",
+                    color: isLast ? "#f8fafc" : "#94a3b8",
+                    fontSize: 12.5,
+                    fontWeight: isLast ? 600 : 500,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
                   }}
                 >
-                  <span>Clone Similarity</span>
-                  <span style={{ color: "#e2e8f0" }}>≥ {similarityThreshold.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={1.0}
-                  step={0.05}
-                  value={similarityThreshold}
-                  onChange={(e) => onSimilarityChange(parseFloat(e.target.value))}
-                  style={{ width: "100%", accentColor: "#c084fc", cursor: "pointer" }}
-                />
+                  {crumb.label}
+                </button>
               </div>
+            );
+          })}
 
-              <div style={{ display: "flex", gap: 6 }}>
-                <button
-                  type="button"
-                  onClick={onToggleShowTests}
-                  aria-pressed={showTests}
-                  style={{ ...toggleButtonStyle(showTests), flex: 1 }}
-                >
-                  Show tests
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleShowExternal}
-                  aria-pressed={showExternal}
-                  style={{ ...toggleButtonStyle(showExternal), flex: 1 }}
-                >
-                  Show external
-                </button>
-              </div>
-            </div>
+          {viewMode !== "architecture" && (
+            <span
+              style={{
+                marginLeft: 6,
+                fontSize: 10,
+                fontWeight: 700,
+                textTransform: "uppercase",
+                padding: "2px 6px",
+                borderRadius: 4,
+                background: "rgba(96, 165, 250, 0.14)",
+                color: "#93c5fd",
+              }}
+            >
+              {viewMode === "calls" ? "Call Graph" : "Clones"}
+            </span>
           )}
+        </nav>
+
+        {/* Right: Search + Filters Popover */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          {graph && (
+            <SearchBox
+              nodes={graph.nodes}
+              showTests={showTests}
+              showExternal={showExternal}
+              onSelectNode={onFocusNode}
+            />
+          )}
+
+          <div ref={filtersRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "5px 10px",
+                fontSize: 12,
+                fontWeight: 600,
+                borderRadius: 6,
+                border: `1px solid ${filtersOpen || activeFilterCount > 0 ? "#60a5fa" : "#262d3d"}`,
+                background: filtersOpen ? "rgba(96, 165, 250, 0.15)" : "#12151c",
+                color: "#e2e8f0",
+                cursor: "pointer",
+              }}
+            >
+              <SlidersHorizontal size={13} />
+              <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+            </button>
+
+            {filtersOpen && (
+              <div
+                role="dialog"
+                aria-label="Graph Filters"
+                style={{
+                  position: "absolute",
+                  top: "calc(100% + 6px)",
+                  right: 0,
+                  width: 280,
+                  background: "#171b24",
+                  border: "1px solid #323b4f",
+                  borderRadius: 10,
+                  padding: 12,
+                  boxShadow: "0 18px 36px rgba(0, 0, 0, 0.75)",
+                  zIndex: 70,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={popoverLabelStyle}>Call Confidence</div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {CONFIDENCE_OPTIONS.map(({ key, color }) => {
+                      const active = confidenceFilter[key];
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => onToggleConfidence(key)}
+                          aria-pressed={active}
+                          style={{
+                            flex: 1,
+                            padding: "4px 8px",
+                            fontSize: 11,
+                            fontWeight: 600,
+                            borderRadius: 5,
+                            border: `1px solid ${active ? color : "#323b4f"}`,
+                            background: active ? "rgba(30, 35, 48, 0.95)" : "transparent",
+                            color: active ? color : "#64748b",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {key}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div
+                    style={{
+                      ...popoverLabelStyle,
+                      display: "flex",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <span>Clone Similarity</span>
+                    <span style={{ color: "#e2e8f0" }}>≥ {similarityThreshold.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.0}
+                    step={0.05}
+                    value={similarityThreshold}
+                    onChange={(e) => onSimilarityChange(parseFloat(e.target.value))}
+                    style={{ width: "100%", accentColor: "#c084fc", cursor: "pointer" }}
+                  />
+                </div>
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={onToggleShowTests}
+                    aria-pressed={showTests}
+                    style={{ ...toggleButtonStyle(showTests), flex: 1 }}
+                  >
+                    Show tests
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleShowExternal}
+                    aria-pressed={showExternal}
+                    style={{ ...toggleButtonStyle(showExternal), flex: 1 }}
+                  >
+                    Show external
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-Toolbar: Contextual Selection Actions */}
+      <div
+        style={{
+          height: 38,
+          padding: "0 14px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          background: "#141821",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            disabled={!selectedNode}
+            onClick={onInspectSelected}
+            style={actionBtnStyle(Boolean(selectedNode))}
+          >
+            <Eye size={12} />
+            <span>Inspect</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canBlast}
+            onClick={() => selectedNode && onStartBlastRadius(selectedNode.id)}
+            style={actionBtnStyle(canBlast, "#f87171")}
+          >
+            <Flame size={12} />
+            <span>Blast Radius</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!hasSimilarForSelected}
+            onClick={onCompareSelected}
+            style={actionBtnStyle(hasSimilarForSelected, "#c084fc")}
+          >
+            <Copy size={12} />
+            <span>Compare Clones</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canVsCode}
+            onClick={onOpenVsCodeSelected}
+            style={actionBtnStyle(canVsCode)}
+          >
+            <ExternalLink size={12} />
+            <span>Open in VS Code</span>
+          </button>
+
+          <span
+            style={{
+              marginLeft: 6,
+              fontSize: 10.5,
+              fontWeight: 600,
+              letterSpacing: "0.04em",
+              color: selectedNode ? "#94a3b8" : "#475569",
+              textTransform: "uppercase",
+            }}
+          >
+            {selectedNode ? `1 item selected · ${selectedNode.name}` : "No selection"}
+          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={expandedCount > 0 ? onCollapseAll : onExpandAll}
-          disabled={!graph}
-          style={{
-            padding: "5px 10px",
-            fontSize: 12,
-            fontWeight: 600,
-            borderRadius: 6,
-            border: "1px solid #334155",
-            background: graph ? "#1e293b" : "transparent",
-            color: graph ? "#e2e8f0" : "#475569",
-            cursor: graph ? "pointer" : "not-allowed",
-          }}
-        >
-          {expandedCount > 0 ? "Collapse all" : "Expand all"}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            disabled={!drillScopeId}
+            onClick={onCollapseAll}
+            style={actionBtnStyle(Boolean(drillScopeId))}
+          >
+            <RotateCcw size={12} />
+            <span>Root View</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!graph}
+            onClick={onFitView}
+            style={actionBtnStyle(Boolean(graph))}
+          >
+            <Maximize2 size={12} />
+            <span>Fit View</span>
+          </button>
+        </div>
       </div>
     </header>
   );
@@ -289,9 +462,25 @@ function toggleButtonStyle(active: boolean): React.CSSProperties {
     fontSize: 11,
     fontWeight: 600,
     borderRadius: 6,
-    border: `1px solid ${active ? "#38bdf8" : "#334155"}`,
-    background: active ? "rgba(56, 189, 248, 0.14)" : "transparent",
-    color: active ? "#7dd3fc" : "#94a3b8",
+    border: `1px solid ${active ? "#60a5fa" : "#323b4f"}`,
+    background: active ? "rgba(96, 165, 250, 0.14)" : "transparent",
+    color: active ? "#93c5fd" : "#94a3b8",
     cursor: "pointer",
+  };
+}
+
+function actionBtnStyle(enabled: boolean, accentColor?: string): React.CSSProperties {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 5,
+    padding: "4px 9px",
+    fontSize: 11.5,
+    fontWeight: 500,
+    borderRadius: 5,
+    border: "1px solid #262d3d",
+    background: enabled ? "#1e2330" : "transparent",
+    color: enabled ? accentColor ?? "#cbd5e1" : "#475569",
+    cursor: enabled ? "pointer" : "not-allowed",
   };
 }

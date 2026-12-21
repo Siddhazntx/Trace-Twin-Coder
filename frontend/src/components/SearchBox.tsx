@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Search } from "lucide-react";
 import type { GraphNode } from "../types";
 
 export interface SearchBoxProps {
@@ -9,12 +10,12 @@ export interface SearchBoxProps {
 }
 
 const KIND_BADGE: Record<string, { bg: string; fg: string }> = {
-  folder: { bg: "#1e3a5f", fg: "#93c5fd" },
-  file: { bg: "#1e293b", fg: "#7dd3fc" },
-  class: { bg: "#3b1f5e", fg: "#d8b4fe" },
-  function: { bg: "#14452f", fg: "#86efac" },
-  method: { bg: "#164e63", fg: "#67e8f9" },
-  external: { bg: "#3f2e18", fg: "#fcd34d" },
+  folder: { bg: "#1e293b", fg: "#cbd5e1" },
+  file: { bg: "#1e293b", fg: "#cbd5e1" },
+  class: { bg: "#2e1f47", fg: "#d8b4fe" },
+  function: { bg: "#14382c", fg: "#6ee7b7" },
+  method: { bg: "#14382c", fg: "#6ee7b7" },
+  external: { bg: "#3b2c16", fg: "#fcd34d" },
 };
 
 export function SearchBox({
@@ -26,6 +27,7 @@ export function SearchBox({
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -36,8 +38,23 @@ export function SearchBox({
         setOpen(false);
       }
     };
+    const handleSlashKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA"
+      ) {
+        event.preventDefault();
+        inputRef.current?.focus();
+        setOpen(true);
+      }
+    };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleSlashKey);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleSlashKey);
+    };
   }, []);
 
   const matches = useMemo(() => {
@@ -62,11 +79,27 @@ export function SearchBox({
     onSelectNode(nodeId);
     setOpen(false);
     setQuery("");
+    inputRef.current?.blur();
   };
 
   return (
-    <div ref={containerRef} style={{ position: "relative", width: 205, flexShrink: 1, minWidth: 150 }}>
+    <div
+      ref={containerRef}
+      style={{ position: "relative", width: 240, flexShrink: 1, minWidth: 160 }}
+    >
+      <Search
+        size={13}
+        style={{
+          position: "absolute",
+          left: 9,
+          top: "50%",
+          transform: "translateY(-50%)",
+          color: "#64748b",
+          pointerEvents: "none",
+        }}
+      />
       <input
+        ref={inputRef}
         type="search"
         value={query}
         placeholder="Search symbols or files..."
@@ -79,37 +112,59 @@ export function SearchBox({
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             setOpen(false);
+            inputRef.current?.blur();
           } else if (e.key === "Enter" && matches.length > 0) {
             handleSelect(matches[0].id);
           }
         }}
         style={{
           width: "100%",
-          padding: "5px 10px",
+          padding: "5px 28px 5px 28px",
           fontSize: 12,
           borderRadius: 6,
-          border: "1px solid #334155",
-          background: "#1e293b",
+          border: "1px solid #262d3d",
+          background: "#12151c",
           color: "#e2e8f0",
           outline: "none",
         }}
       />
+      {!query && (
+        <span
+          style={{
+            position: "absolute",
+            right: 7,
+            top: "50%",
+            transform: "translateY(-50%)",
+            fontSize: 10,
+            fontFamily: "monospace",
+            color: "#64748b",
+            border: "1px solid #262d3d",
+            borderRadius: 3,
+            padding: "0px 4px",
+            lineHeight: "15px",
+            pointerEvents: "none",
+          }}
+        >
+          /
+        </span>
+      )}
 
       {open && query.trim().length > 0 && (
         <div
           role="listbox"
+          className="dark-scroll"
           style={{
             position: "absolute",
-            top: "calc(100% + 4px)",
+            top: "calc(100% + 5px)",
             left: 0,
             right: 0,
-            maxHeight: 300,
+            maxHeight: 310,
             overflowY: "auto",
-            background: "#0f172a",
-            border: "1px solid #334155",
+            background: "#171b24",
+            border: "1px solid #323b4f",
             borderRadius: 8,
-            boxShadow: "0 12px 24px rgba(2, 6, 23, 0.7)",
-            zIndex: 60,
+            boxShadow: "0 16px 32px rgba(0, 0, 0, 0.7)",
+            zIndex: 70,
           }}
         >
           {matches.length === 0 ? (
@@ -125,6 +180,7 @@ export function SearchBox({
                   type="button"
                   role="option"
                   onClick={() => handleSelect(node.id)}
+                  className="hover-row"
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -133,7 +189,7 @@ export function SearchBox({
                     width: "100%",
                     padding: "7px 10px",
                     border: "none",
-                    borderBottom: "1px solid #1e293b",
+                    borderBottom: "1px solid #262d3d",
                     background: "transparent",
                     color: "#e2e8f0",
                     cursor: "pointer",
@@ -166,6 +222,7 @@ export function SearchBox({
                       style={{
                         fontSize: 12,
                         fontWeight: 600,
+                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",

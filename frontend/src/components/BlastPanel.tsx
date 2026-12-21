@@ -16,10 +16,10 @@ const DEPTH_OPTIONS: Array<{ value: BlastDepth; label: string }> = [
 ];
 
 const LEGEND_ITEMS: Array<{ label: string; color: string }> = [
-  { label: "Root", color: "#ef4444" },
-  { label: "Depth 1", color: "#f97316" },
-  { label: "Depth 2", color: "#eab308" },
-  { label: "Depth 3+", color: "#a855f7" },
+  { label: "Root", color: "#f87171" },
+  { label: "1 hop", color: "#fb923c" },
+  { label: "2 hops", color: "#fbbf24" },
+  { label: "3+ hops", color: "#c084fc" },
 ];
 
 export function BlastPanel({
@@ -38,7 +38,7 @@ export function BlastPanel({
         top: 12,
         left: 12,
         right: 12,
-        zIndex: 20,
+        zIndex: 24,
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
@@ -46,9 +46,9 @@ export function BlastPanel({
         gap: 10,
         padding: "8px 12px",
         borderRadius: 10,
-        background: "rgba(15, 23, 42, 0.94)",
-        border: "1px solid #ef4444",
-        boxShadow: "0 10px 24px rgba(2, 6, 23, 0.65)",
+        background: "rgba(23, 27, 36, 0.96)",
+        border: "1px solid rgba(248, 113, 113, 0.65)",
+        boxShadow: "0 12px 28px rgba(0, 0, 0, 0.55)",
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -59,22 +59,27 @@ export function BlastPanel({
             textTransform: "uppercase",
             padding: "2px 6px",
             borderRadius: 4,
-            background: "rgba(239, 68, 68, 0.2)",
+            background: "rgba(248, 113, 113, 0.18)",
             color: "#fca5a5",
           }}
         >
           Blast Radius
         </span>
-        <span style={{ fontSize: 13, fontWeight: 700, color: "#f8fafc" }}>
+        <span
+          style={{
+            fontSize: 13,
+            fontWeight: 700,
+            color: "#f8fafc",
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          }}
+        >
           {rootName}
         </span>
-        <span style={{ fontSize: 12, color: "#cbd5e1" }}>
-          {result.summary.text}
-        </span>
+        <span style={{ fontSize: 12, color: "#cbd5e1" }}>{result.summary.text}</span>
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        {/* Depth Legend */}
+        {/* Compact Hop-Color Legend */}
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {LEGEND_ITEMS.map((item) => (
             <span
@@ -83,7 +88,7 @@ export function BlastPanel({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 4,
-                fontSize: 10,
+                fontSize: 10.5,
                 color: "#94a3b8",
               }}
             >
@@ -117,8 +122,8 @@ export function BlastPanel({
                   fontSize: 11,
                   fontWeight: 600,
                   borderRadius: 5,
-                  border: `1px solid ${active ? "#f97316" : "#334155"}`,
-                  background: active ? "rgba(249, 115, 22, 0.2)" : "transparent",
+                  border: `1px solid ${active ? "#fb923c" : "#323b4f"}`,
+                  background: active ? "rgba(251, 146, 60, 0.2)" : "transparent",
                   color: active ? "#fdba74" : "#94a3b8",
                   cursor: "pointer",
                 }}
@@ -137,8 +142,8 @@ export function BlastPanel({
             fontSize: 11,
             fontWeight: 600,
             borderRadius: 6,
-            border: "1px solid #475569",
-            background: "#1e293b",
+            border: "1px solid #323b4f",
+            background: "#1e2330",
             color: "#e2e8f0",
             cursor: "pointer",
           }}

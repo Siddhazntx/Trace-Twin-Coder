@@ -1,5 +1,6 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { diffLines } from "diff";
+import { Check, Copy, ExternalLink, X } from "lucide-react";
 import type { CloneType, GraphNode, GraphPayload } from "../types";
 
 export interface CompareModalProps {
@@ -134,6 +135,20 @@ function formatLocation(node?: GraphNode): string {
   return node.path ?? node.id;
 }
 
+function estimateTokens(code?: string | null): number {
+  if (!code) return 0;
+  return code
+    .split(/[^A-Za-z0-9_]+/)
+    .filter(Boolean).length;
+}
+
+function buildVsCodeUrl(localRoot: string, path: string, line?: number | null): string {
+  const normRoot = localRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const cleanPath = path.replace(/^\/+/, "");
+  const prefix = normRoot.startsWith("/") ? normRoot : `/${normRoot}`;
+  return `vscode://file${prefix}/${cleanPath}:${line ?? 1}:1`;
+}
+
 export function CompareModal({
   graph,
   leftId,
@@ -142,6 +157,8 @@ export function CompareModal({
   cloneType,
   onClose,
 }: CompareModalProps) {
+  const [copiedSide, setCopiedSide] = useState<"left" | "right" | null>(null);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -152,7 +169,7 @@ export function CompareModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const { leftNode, rightNode, rows, hint } = useMemo(() => {
+  const { leftNode, rightNode, rows, hint, leftTokens, rightTokens } = useMemo(() => {
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
     const left = byId.get(leftId);
     const right = byId.get(rightId);
@@ -169,10 +186,49 @@ export function CompareModal({
       rightNode: right,
       rows: diffRows,
       hint: `These 2 functions are ${pct}% similar. Consider extracting a shared helper into ${folder}.`,
+      leftTokens: estimateTokens(left?.code),
+      rightTokens: estimateTokens(right?.code),
     };
   }, [graph.nodes, leftId, rightId, similarity]);
 
   const pct = Math.round(similarity * 100);
+  const localRoot = (() => {
+    try {
+      return window.localStorage.getItem(`twintrace:localRoot:${graph.repo.name}`) ?? "";
+    } catch {
+      return "";
+    }
+  })();
+
+  const handleCopy = (side: "left" | "right", node?: GraphNode) => {
+    if (!node?.path) return;
+    const text = node.start_line != null ? `${node.path}:${node.start_line}` : node.path;
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedSide(side);
+        window.setTimeout(() => setCopiedSide(null), 1400);
+      })
+      .catch(() => {});
+  };
+
+  const handleOpenVsCode = (node?: GraphNode) => {
+    if (!node?.path) return;
+    let root = localRoot.trim();
+    if (!root) {
+      const entered = window.prompt(
+        `Enter the local folder path for "${graph.repo.name}":`
+      );
+      if (!entered || !entered.trim()) return;
+      root = entered.trim();
+      try {
+        window.localStorage.setItem(`twintrace:localRoot:${graph.repo.name}`, root);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    window.location.href = buildVsCodeUrl(root, node.path, node.start_line);
+  };
 
   return (
     <div
@@ -183,8 +239,8 @@ export function CompareModal({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 50,
-        background: "rgba(2, 6, 23, 0.78)",
+        zIndex: 80,
+        background: "rgba(10, 13, 18, 0.8)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -194,26 +250,27 @@ export function CompareModal({
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: "min(1120px, 95vw)",
+          width: "min(1140px, 95vw)",
           maxHeight: "88vh",
-          background: "#0f172a",
-          border: "1px solid #334155",
+          background: "#171b24",
+          border: "1px solid #323b4f",
           borderRadius: 12,
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          boxShadow: "0 24px 48px rgba(2, 6, 23, 0.85)",
+          boxShadow: "0 24px 48px rgba(0, 0, 0, 0.75)",
         }}
       >
         {/* Modal Header */}
         <div
           style={{
             padding: "12px 16px",
-            borderBottom: "1px solid #1e293b",
+            borderBottom: "1px solid #262d3d",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             gap: 12,
+            flexWrap: "wrap",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -224,14 +281,27 @@ export function CompareModal({
               style={{
                 fontSize: 11,
                 fontWeight: 700,
-                padding: "2px 7px",
+                padding: "2px 8px",
                 borderRadius: 5,
                 background: cloneType === "exact" ? "#581c87" : "#3b0764",
                 color: "#e9d5ff",
                 textTransform: "uppercase",
               }}
             >
-              {cloneType} · {pct}%
+              {cloneType} · {pct}% similar
+            </span>
+            <span
+              style={{
+                fontSize: 11,
+                fontFamily: "monospace",
+                color: "#94a3b8",
+                padding: "2px 7px",
+                borderRadius: 5,
+                background: "#1e2330",
+                border: "1px solid #262d3d",
+              }}
+            >
+              {leftTokens} vs {rightTokens} tokens
             </span>
           </div>
 
@@ -240,18 +310,19 @@ export function CompareModal({
             onClick={onClose}
             aria-label="Close comparison modal"
             style={{
-              background: "transparent",
-              border: "1px solid #334155",
+              background: "#12151c",
+              border: "1px solid #262d3d",
               borderRadius: 6,
               color: "#94a3b8",
               width: 28,
               height: 28,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
               cursor: "pointer",
-              fontSize: 16,
-              lineHeight: "24px",
             }}
           >
-            ×
+            <X size={15} />
           </button>
         </div>
 
@@ -260,7 +331,7 @@ export function CompareModal({
           style={{
             padding: "8px 16px",
             background: "rgba(192, 132, 252, 0.1)",
-            borderBottom: "1px solid #1e293b",
+            borderBottom: "1px solid #262d3d",
             fontSize: 12,
             color: "#e9d5ff",
           }}
@@ -268,35 +339,80 @@ export function CompareModal({
           {hint}
         </div>
 
-        {/* Column Headers */}
+        {/* Column Headers with VS Code & Copy Links */}
         <div
           style={{
             display: "grid",
             gridTemplateColumns: "1fr 1fr",
-            borderBottom: "1px solid #1e293b",
-            background: "#162033",
+            borderBottom: "1px solid #262d3d",
+            background: "#1e2330",
           }}
         >
-          <div style={{ padding: "8px 14px", borderRight: "1px solid #1e293b", minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: "#f8fafc" }}>
-              {leftNode?.name ?? leftId}
+          {[
+            { side: "left" as const, node: leftNode, fallbackId: leftId, tokens: leftTokens },
+            { side: "right" as const, node: rightNode, fallbackId: rightId, tokens: rightTokens },
+          ].map((col, idx) => (
+            <div
+              key={col.side}
+              style={{
+                padding: "8px 14px",
+                borderRight: idx === 0 ? "1px solid #262d3d" : undefined,
+                minWidth: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color: "#f8fafc",
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {col.node?.name ?? col.fallbackId}
+                </div>
+                <div style={{ fontSize: 11, color: "#94a3b8", fontFamily: "monospace" }}>
+                  {formatLocation(col.node)} · {col.tokens} tokens
+                </div>
+              </div>
+
+              {col.node?.path && (
+                <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                  {(graph.repo.source !== "github" || Boolean(localRoot)) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenVsCode(col.node)}
+                      style={headerLinkBtn}
+                      title="Open in VS Code"
+                    >
+                      <ExternalLink size={11} />
+                      <span>VS Code</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(col.side, col.node)}
+                    style={headerLinkBtn}
+                    title="Copy file:line"
+                  >
+                    {copiedSide === col.side ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedSide === col.side ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+              )}
             </div>
-            <div style={{ fontSize: 11, color: "#94a3b8", fontFamily: "monospace" }}>
-              {formatLocation(leftNode)}
-            </div>
-          </div>
-          <div style={{ padding: "8px 14px", minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: "#f8fafc" }}>
-              {rightNode?.name ?? rightId}
-            </div>
-            <div style={{ fontSize: 11, color: "#94a3b8", fontFamily: "monospace" }}>
-              {formatLocation(rightNode)}
-            </div>
-          </div>
+          ))}
         </div>
 
         {/* Side-by-Side Diff */}
-        <div style={{ flex: 1, overflow: "auto", background: "#020617" }}>
+        <div className="dark-scroll" style={{ flex: 1, overflow: "auto", background: "#12151c" }}>
           <div style={{ minWidth: 720 }}>
             {rows.map((row, idx) => (
               <div
@@ -309,16 +425,15 @@ export function CompareModal({
                   lineHeight: "20px",
                 }}
               >
-                {/* Left cell */}
                 <div
                   style={{
                     display: "flex",
-                    borderRight: "1px solid #1e293b",
+                    borderRight: "1px solid #262d3d",
                     background:
                       row.leftKind === "removed"
-                        ? "rgba(239, 68, 68, 0.18)"
+                        ? "rgba(248, 113, 113, 0.16)"
                         : row.leftKind === "empty"
-                        ? "rgba(15, 23, 42, 0.45)"
+                        ? "rgba(23, 27, 36, 0.6)"
                         : "transparent",
                     color: row.leftKind === "removed" ? "#fecaca" : "#e2e8f0",
                     minWidth: 0,
@@ -329,17 +444,16 @@ export function CompareModal({
                   <span style={codeCellStyle}>{row.leftText ?? ""}</span>
                 </div>
 
-                {/* Right cell */}
                 <div
                   style={{
                     display: "flex",
                     background:
                       row.rightKind === "added"
-                        ? "rgba(34, 197, 94, 0.16)"
+                        ? "rgba(52, 211, 153, 0.14)"
                         : row.rightKind === "empty"
-                        ? "rgba(15, 23, 42, 0.45)"
+                        ? "rgba(23, 27, 36, 0.6)"
                         : "transparent",
-                    color: row.rightKind === "added" ? "#bbf7d0" : "#e2e8f0",
+                    color: row.rightKind === "added" ? "#a7f3d0" : "#e2e8f0",
                     minWidth: 0,
                   }}
                 >
@@ -355,6 +469,20 @@ export function CompareModal({
     </div>
   );
 }
+
+const headerLinkBtn: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  padding: "3px 7px",
+  fontSize: 10.5,
+  fontWeight: 600,
+  borderRadius: 5,
+  border: "1px solid #323b4f",
+  background: "#12151c",
+  color: "#cbd5e1",
+  cursor: "pointer",
+};
 
 const gutterStyle: React.CSSProperties = {
   width: 40,
