@@ -188,6 +188,58 @@ def test_tarball_filtered_extraction_prioritizes_src_and_caps(
     assert not (out_dir / ".github").exists()
 
 
+def test_tarball_extraction_rejects_traversal_and_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import tarfile
+    import urllib.request
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        safe_file = tarfile.TarInfo(name="repo-deadbeef/src/safe.py")
+        safe_data = b"def safe(): return True\n"
+        safe_file.size = len(safe_data)
+        tf.addfile(safe_file, io.BytesIO(safe_data))
+
+        for name in (
+            "repo-deadbeef/../escaped.py",
+            "repo-deadbeef/src/../../escaped.py",
+        ):
+            traversal = tarfile.TarInfo(name=name)
+            traversal_data = b"def escaped(): return True\n"
+            traversal.size = len(traversal_data)
+            tf.addfile(traversal, io.BytesIO(traversal_data))
+
+        symlink = tarfile.TarInfo(name="repo-deadbeef/src/link.py")
+        symlink.type = tarfile.SYMTYPE
+        symlink.linkname = "../../outside.py"
+        tf.addfile(symlink)
+
+    buf.seek(0)
+
+    class _DummyResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: _DummyResp(buf.getvalue()))
+
+    out_dir = tmp_path / "extracted"
+    count, truncated = cloner._download_and_extract_tarball(
+        "demo", "repo", "deadbeef", out_dir
+    )
+
+    assert count == 1
+    assert truncated is False
+    assert (out_dir / "src" / "safe.py").is_file()
+    assert not (out_dir / "escaped.py").exists()
+    assert not (out_dir / "src" / "link.py").exists()
+    assert not (tmp_path / "outside.py").exists()
+
+
 def _make_hs256_jwt(payload: dict[str, object], secret: str, alg: str = "HS256") -> str:
     import base64
     import hashlib
