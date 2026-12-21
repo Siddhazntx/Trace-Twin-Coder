@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,7 @@ class JobRecord:
     repo_url: str
     status: JobStatus = "queued"
     stage: str = "Queued"
+    message: str = "Queued"
     error: Optional[str] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -45,6 +47,7 @@ class JobRecord:
             repo_url=self.repo_url,
             status=self.status,
             stage=self.stage,
+            message=self.message,
             progress=progress_map[self.status],
             error=self.error,
             created_at=self.created_at,
@@ -85,6 +88,7 @@ class JobManager:
                 repo_url=canonical_url,
                 status="queued",
                 stage="Queued",
+                message="Queued",
             )
             self._jobs[job_id] = record
             self._url_to_job_id[canonical_url] = job_id
@@ -110,6 +114,7 @@ class JobManager:
         *,
         status: Optional[JobStatus] = None,
         stage: Optional[str] = None,
+        message: Optional[str] = None,
         error: Optional[str] = None,
         graph: Optional[GraphPayload] = None,
     ) -> None:
@@ -121,6 +126,10 @@ class JobManager:
                 rec.status = status
             if stage is not None:
                 rec.stage = stage
+            if message is not None:
+                rec.message = message
+            elif stage is not None:
+                rec.message = stage
             if error is not None:
                 rec.error = error
             if graph is not None:
@@ -135,20 +144,65 @@ class JobManager:
             rec.updated_at = datetime.now(timezone.utc)
 
     def _run_job(self, job_id: str, canonical_url: str) -> None:
+        t_total_start = time.perf_counter()
+        timings: dict[str, float] = {}
         try:
-            self._update(job_id, status="cloning", stage="Cloning repository...")
+            self._update(
+                job_id,
+                status="cloning",
+                stage="Fetching source archive...",
+                message="Fetching source archive...",
+            )
+            t_fetch_start = time.perf_counter()
             with cloner.cloned_github_repo(canonical_url) as clone_info:
-                self._update(job_id, status="indexing", stage="Parsing AST and detecting clones...")
+                t_fetch = time.perf_counter() - t_fetch_start
+                self._update(
+                    job_id,
+                    status="indexing",
+                    stage="Parsing files...",
+                    message="Parsing files...",
+                )
                 graph = index_repository(
                     clone_info.repo_dir,
                     repo_name=clone_info.repo,
                     source="github",
                     url=clone_info.canonical_url,
                     commit_sha=clone_info.commit_sha,
+                    progress_callback=lambda msg: self._update(
+                        job_id, status="indexing", stage=msg, message=msg
+                    ),
+                    timings_out=timings,
+                    extra_truncated=clone_info.truncated,
+                    preloaded_files=clone_info.preloaded_files or None,
                 )
-            self._update(job_id, status="done", stage="Complete", graph=graph)
+            payload_bytes = len(graph.model_dump_json().encode("utf-8"))
+            payload_mb = payload_bytes / (1024 * 1024)
+            t_total = time.perf_counter() - t_total_start
+            print(
+                f"[timing] fetch={t_fetch:.2f}s | discover={timings.get('discover', 0.0):.2f}s "
+                f"({int(timings.get('files', graph.repo.stats.files))} files) | "
+                f"extract={timings.get('extract', 0.0):.2f}s | "
+                f"resolve={timings.get('resolve', 0.0):.2f}s | "
+                f"clones={timings.get('clones', 0.0):.2f}s | "
+                f"build={timings.get('build', 0.0):.2f}s | "
+                f"payload_mb={payload_mb:.2f} | total={t_total:.2f}s",
+                flush=True,
+            )
+            self._update(
+                job_id,
+                status="done",
+                stage="Complete",
+                message="Complete",
+                graph=graph,
+            )
         except Exception as exc:
-            self._update(job_id, status="error", stage="Failed", error=str(exc))
+            self._update(
+                job_id,
+                status="error",
+                stage="Failed",
+                message=str(exc),
+                error=str(exc),
+            )
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False)

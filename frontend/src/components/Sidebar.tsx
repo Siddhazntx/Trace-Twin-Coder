@@ -4,29 +4,32 @@ import {
   ChevronRight,
   Copy,
   FolderGit2,
+  FolderTree,
   GitBranch,
   Layers,
   Network,
+  SlidersHorizontal,
 } from "lucide-react";
-import type { ConfidenceFilter, GraphViewMode, RecentRepo } from "../store";
-import type { CallConfidence, GraphPayload } from "../types";
+import type { GraphViewMode, RecentRepo, SidebarTab } from "../store";
+import type { GraphPayload } from "../types";
+import { FileTree } from "./FileTree";
 import { RepoPicker } from "./RepoPicker";
 
 export interface SidebarProps {
   graph: GraphPayload | null;
+  selectedNodeId: string | null;
   viewMode: GraphViewMode;
-  confidenceFilter: ConfidenceFilter;
+  sidebarTab: SidebarTab;
   showTests: boolean;
-  showExternal: boolean;
   recentRepos: RecentRepo[];
+  onChangeSidebarTab: (tab: SidebarTab) => void;
   onChangeViewMode: (mode: GraphViewMode) => void;
-  onToggleConfidence: (key: CallConfidence) => void;
-  onToggleShowTests: () => void;
-  onToggleShowExternal: () => void;
   onSelectDemo: (name: string) => void;
   onGraphLoaded: (payload: GraphPayload) => void;
   onBackendSlow: () => void;
   onAnalyzeUrl: (url: string) => void;
+  onFocusNode: (nodeId: string) => void;
+  onDrillInto: (scopeId: string | null) => void;
 }
 
 const VIEW_ITEMS: Array<{ id: GraphViewMode; label: string; icon: typeof Layers }> = [
@@ -35,27 +38,21 @@ const VIEW_ITEMS: Array<{ id: GraphViewMode; label: string; icon: typeof Layers 
   { id: "clones", label: "Clones Overlay", icon: Copy },
 ];
 
-const CONFIDENCE_ROWS: Array<{ key: CallConfidence; label: string; color: string }> = [
-  { key: "certain", label: "Certain", color: "#34d399" },
-  { key: "likely", label: "Likely", color: "#fbbf24" },
-  { key: "possible", label: "Possible", color: "#f87171" },
-];
-
 export function Sidebar({
   graph,
+  selectedNodeId,
   viewMode,
-  confidenceFilter,
+  sidebarTab,
   showTests,
-  showExternal,
   recentRepos,
+  onChangeSidebarTab,
   onChangeViewMode,
-  onToggleConfidence,
-  onToggleShowTests,
-  onToggleShowExternal,
   onSelectDemo,
   onGraphLoaded,
   onBackendSlow,
   onAnalyzeUrl,
+  onFocusNode,
+  onDrillInto,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -63,7 +60,7 @@ export function Sidebar({
     <aside
       aria-label="Workspace Navigation"
       style={{
-        width: collapsed ? 54 : 224,
+        width: collapsed ? 54 : 244,
         height: "100%",
         background: "#171b24",
         borderRight: "1px solid #262d3d",
@@ -140,24 +137,155 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Scrollable Sections */}
-      <div
-        className="dark-scroll"
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: "auto",
-          padding: collapsed ? "10px 6px" : "12px 10px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 18,
-        }}
-      >
-        {/* WORKSPACE */}
-        <div>
-          {!collapsed && <SidebarSectionTitle title="Workspace" />}
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {!collapsed ? (
+      {/* Segmented Switcher: Explorer | Controls */}
+      {!collapsed ? (
+        <div
+          role="tablist"
+          aria-label="Sidebar tabs"
+          style={{
+            padding: "7px 10px",
+            borderBottom: "1px solid #262d3d",
+            background: "#151923",
+            flexShrink: 0,
+          }}
+        >
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 4,
+              padding: 3,
+              borderRadius: 7,
+              background: "#11151d",
+              border: "1px solid #262d3d",
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === "controls"}
+              onClick={() => onChangeSidebarTab("controls")}
+              style={segmentedTabStyle(sidebarTab === "controls")}
+            >
+              <SlidersHorizontal size={13} />
+              <span>Controls</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === "explorer"}
+              onClick={() => onChangeSidebarTab("explorer")}
+              style={segmentedTabStyle(sidebarTab === "explorer")}
+            >
+              <FolderTree size={13} />
+              <span>Explorer</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          style={{
+            padding: "10px 6px",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 6,
+            flex: 1,
+            minHeight: 0,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onChangeSidebarTab("controls");
+              setCollapsed(false);
+            }}
+            title="Controls"
+            aria-label="Open Controls tab"
+            style={railIconBtnStyle(sidebarTab === "controls")}
+          >
+            <SlidersHorizontal size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onChangeSidebarTab("explorer");
+              setCollapsed(false);
+            }}
+            title="Explorer"
+            aria-label="Open Explorer tab"
+            style={railIconBtnStyle(sidebarTab === "explorer")}
+          >
+            <FolderTree size={15} />
+          </button>
+          <div style={{ width: 22, height: 1, background: "#262d3d", margin: "4px 0" }} />
+          <button
+            type="button"
+            onClick={() => {
+              onChangeSidebarTab("controls");
+              setCollapsed(false);
+            }}
+            title={graph?.repo.name ?? "Select Repo"}
+            style={railIconBtnStyle(false)}
+          >
+            <FolderGit2 size={15} />
+          </button>
+          {VIEW_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangeViewMode(item.id)}
+                title={item.label}
+                style={railIconBtnStyle(viewMode === item.id)}
+              >
+                <Icon size={15} />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Body */}
+      {!collapsed && sidebarTab === "explorer" && (
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+          }}
+        >
+          <FileTree
+            graph={graph}
+            selectedNodeId={selectedNodeId}
+            showTests={showTests}
+            onFocusNode={onFocusNode}
+            onDrillInto={onDrillInto}
+            onOpenControls={() => onChangeSidebarTab("controls")}
+          />
+        </div>
+      )}
+
+      {!collapsed && sidebarTab === "controls" && (
+        <div
+          className="dark-scroll"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: "14px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 22,
+          }}
+        >
+          {/* WORKSPACE */}
+          <div>
+            <SidebarSectionTitle title="Workspace" />
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <RepoPicker
                 currentRepoName={graph?.repo.name ?? null}
                 currentSource={graph?.repo.source ?? null}
@@ -165,19 +293,8 @@ export function Sidebar({
                 onGraphLoaded={onGraphLoaded}
                 onBackendSlow={onBackendSlow}
               />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setCollapsed(false)}
-                title={graph?.repo.name ?? "Select Repo"}
-                style={railIconBtnStyle(false)}
-              >
-                <FolderGit2 size={15} />
-              </button>
-            )}
 
-            {!collapsed &&
-              recentRepos.map((repo) => {
+              {recentRepos.map((repo) => {
                 const isActive =
                   graph?.repo.name === repo.name && graph?.repo.source === repo.source;
                 return (
@@ -197,7 +314,7 @@ export function Sidebar({
                       justifyContent: "space-between",
                       gap: 6,
                       width: "100%",
-                      padding: "5px 8px",
+                      padding: "6px 9px",
                       borderRadius: 6,
                       border: "none",
                       background: isActive ? "rgba(96, 165, 250, 0.14)" : "transparent",
@@ -230,81 +347,47 @@ export function Sidebar({
                   </button>
                 );
               })}
-          </div>
-        </div>
-
-        {/* GRAPH VIEWS */}
-        <div>
-          {!collapsed && <SidebarSectionTitle title="Graph Views" />}
-          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-            {VIEW_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = viewMode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onChangeViewMode(item.id)}
-                  title={item.label}
-                  style={
-                    collapsed
-                      ? railIconBtnStyle(active)
-                      : {
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          width: "100%",
-                          padding: "6px 9px",
-                          borderRadius: 6,
-                          border: "none",
-                          background: active ? "#2563eb" : "transparent",
-                          color: active ? "#ffffff" : "#94a3b8",
-                          fontSize: 12,
-                          fontWeight: active ? 600 : 500,
-                          cursor: "pointer",
-                          textAlign: "left",
-                        }
-                  }
-                >
-                  <Icon size={14} style={{ flexShrink: 0 }} />
-                  {!collapsed && <span>{item.label}</span>}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* QUICK FILTERS */}
-        {!collapsed && (
-          <div>
-            <SidebarSectionTitle title="Quick Filters" />
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <SwitchRow
-                label="Show tests"
-                checked={showTests}
-                color="#34d399"
-                onToggle={onToggleShowTests}
-              />
-              <SwitchRow
-                label="Show external"
-                checked={showExternal}
-                color="#fbbf24"
-                onToggle={onToggleShowExternal}
-              />
-              <div style={{ height: 1, background: "#262d3d", margin: "3px 0" }} />
-              {CONFIDENCE_ROWS.map((row) => (
-                <SwitchRow
-                  key={row.key}
-                  label={row.label}
-                  checked={confidenceFilter[row.key]}
-                  color={row.color}
-                  onToggle={() => onToggleConfidence(row.key)}
-                />
-              ))}
             </div>
           </div>
-        )}
-      </div>
+
+          {/* GRAPH VIEWS */}
+          <div>
+            <SidebarSectionTitle title="Graph Views" />
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {VIEW_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = viewMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onChangeViewMode(item.id)}
+                    title={item.label}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      width: "100%",
+                      padding: "7px 10px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: active ? "#2563eb" : "transparent",
+                      color: active ? "#ffffff" : "#94a3b8",
+                      fontSize: 12,
+                      fontWeight: active ? 600 : 500,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <Icon size={14} style={{ flexShrink: 0 }} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer stats */}
       {!collapsed && graph && (
@@ -316,6 +399,7 @@ export function Sidebar({
             color: "#64748b",
             display: "flex",
             justifyContent: "space-between",
+            flexShrink: 0,
           }}
         >
           <span>{graph.repo.stats.files} files</span>
@@ -324,6 +408,24 @@ export function Sidebar({
       )}
     </aside>
   );
+}
+
+function segmentedTabStyle(active: boolean): React.CSSProperties {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    padding: "5px 8px",
+    borderRadius: 5,
+    border: "none",
+    background: active ? "#1e293b" : "transparent",
+    color: active ? "#f8fafc" : "#94a3b8",
+    fontSize: 11.5,
+    fontWeight: active ? 600 : 500,
+    cursor: "pointer",
+    boxShadow: active ? "inset 0 0 0 1px rgba(96, 165, 250, 0.35)" : "none",
+  };
 }
 
 function SidebarSectionTitle({ title }: { title: string }) {
@@ -336,81 +438,11 @@ function SidebarSectionTitle({ title }: { title: string }) {
         letterSpacing: "0.08em",
         color: "#64748b",
         padding: "0 4px",
-        marginBottom: 6,
+        marginBottom: 7,
       }}
     >
       {title}
     </div>
-  );
-}
-
-function SwitchRow({
-  label,
-  checked,
-  color,
-  onToggle,
-}: {
-  label: string;
-  checked: boolean;
-  color: string;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={onToggle}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        width: "100%",
-        padding: "4px 6px",
-        borderRadius: 6,
-        border: "none",
-        background: "transparent",
-        color: checked ? "#cbd5e1" : "#64748b",
-        fontSize: 11.5,
-        cursor: "pointer",
-      }}
-    >
-      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span
-          style={{
-            width: 7,
-            height: 7,
-            borderRadius: "50%",
-            background: checked ? color : "#334155",
-          }}
-        />
-        {label}
-      </span>
-      <span
-        style={{
-          width: 28,
-          height: 15,
-          borderRadius: 999,
-          background: checked ? `${color}44` : "#262d3d",
-          border: `1px solid ${checked ? color : "#323b4f"}`,
-          position: "relative",
-          transition: "background 150ms ease",
-        }}
-      >
-        <span
-          style={{
-            position: "absolute",
-            top: 1.5,
-            left: checked ? 14 : 2,
-            width: 10,
-            height: 10,
-            borderRadius: "50%",
-            background: checked ? color : "#64748b",
-            transition: "left 150ms ease",
-          }}
-        />
-      </span>
-    </button>
   );
 }
 

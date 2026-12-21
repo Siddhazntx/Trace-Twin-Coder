@@ -118,3 +118,52 @@ def test_extract_nested_async_collision_and_code_cap(tmp_path: Path) -> None:
 
     long_sym = sym_by_id["sample.py::long_fn"]
     assert len(long_sym.code.splitlines()) == MAX_CODE_LINES
+
+
+def test_discover_skips_hidden_dot_dirs_and_dotfiles(tmp_path: Path) -> None:
+    dot_dirs = (
+        ".claude",
+        ".claude-plugin",
+        ".husky",
+        ".github",
+        ".cursor",
+        ".gemini",
+        ".agents",
+        ".history",
+        ".devcontainer",
+        ".factory-plugin",
+    )
+    for d in dot_dirs:
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "hook.py").write_text("def hidden_fn():\n    return 1\n", encoding="utf-8")
+
+    (tmp_path / ".eslintrc.js").write_text("module.exports = {};\n", encoding="utf-8")
+    (tmp_path / ".prettierrc.js").write_text("module.exports = {};\n", encoding="utf-8")
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("def run():\n    return 42\n", encoding="utf-8")
+    (tmp_path / "src" / "index.ts").write_text("export function ok() { return 1; }\n", encoding="utf-8")
+
+    res = discover_python_files(tmp_path)
+    rel_paths = sorted(f.rel_path for f in res.files)
+    assert rel_paths == ["src/index.ts", "src/main.py"]
+    assert res.skipped == []
+    assert res.skipped_hidden >= len(dot_dirs) + 2
+
+
+def test_discover_skips_minified_and_bundle_files(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.min.js").write_text("function a(){return 1}\n", encoding="utf-8")
+    (tmp_path / "src" / "vendor.bundle.js").write_text("var x=1;\n", encoding="utf-8")
+    (tmp_path / "src" / "longline.js").write_text(
+        "const data = '" + ("x" * 2500) + "';\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "clean.js").write_text(
+        "export function greet() {\n  return 'hi';\n}\n",
+        encoding="utf-8",
+    )
+
+    res = discover_python_files(tmp_path)
+    assert [f.rel_path for f in res.files] == ["src/clean.js"]
+    assert {s.path: s.reason for s in res.skipped} == {"src/longline.js": "minified"}

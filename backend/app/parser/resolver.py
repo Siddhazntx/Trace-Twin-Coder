@@ -16,38 +16,61 @@ BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 
 JS_TS_BUILTINS: frozenset[str] = frozenset(
     {
+        "AbortController",
         "Array",
+        "BigInt",
         "Boolean",
+        "Buffer",
         "Date",
         "Error",
+        "Headers",
+        "Intl",
         "JSON",
         "Map",
         "Math",
         "Number",
         "Object",
         "Promise",
+        "Proxy",
+        "Reflect",
         "RegExp",
+        "Request",
+        "Response",
         "Set",
         "String",
         "Symbol",
+        "TextDecoder",
+        "TextEncoder",
+        "URL",
+        "URLSearchParams",
+        "Uint8Array",
+        "WeakMap",
+        "WeakSet",
         "alert",
         "clearInterval",
         "clearTimeout",
         "confirm",
         "console",
+        "crypto",
         "decodeURIComponent",
         "document",
         "encodeURIComponent",
         "fetch",
+        "globalThis",
+        "import",
         "isFinite",
         "isNaN",
         "localStorage",
         "navigator",
         "parseFloat",
         "parseInt",
+        "performance",
+        "process",
+        "queueMicrotask",
         "sessionStorage",
         "setInterval",
         "setTimeout",
+        "structuredClone",
         "window",
     }
 )
@@ -209,6 +232,69 @@ BUILTIN_METHOD_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# High-frequency common method/builtin names to skip in untyped fallback resolution
+COMMON_NOISE_METHODS: frozenset[str] = frozenset(
+    {
+        "get",
+        "set",
+        "init",
+        "run",
+        "toString",
+        "valueOf",
+        "equals",
+        "hashCode",
+        "clone",
+        "has",
+        "add",
+        "delete",
+        "clear",
+        "size",
+        "length",
+        "open",
+        "close",
+        "read",
+        "write",
+        "send",
+        "emit",
+        "on",
+        "off",
+        "once",
+        "next",
+        "done",
+        "start",
+        "stop",
+        "handle",
+        "render",
+        "execute",
+        "create",
+        "save",
+        "load",
+        "apply",
+        "bind",
+        "call",
+        "status",
+        "json",
+        "text",
+        "test",
+        "exec",
+        "expect",
+        "toBe",
+        "toEqual",
+        "toContain",
+        "toThrow",
+        "charAt",
+        "substring",
+        "padStart",
+        "padEnd",
+        "repeat",
+        "matchAll",
+        "toLocaleLowerCase",
+        "toLocaleUpperCase",
+    }
+)
+
+MAX_METHOD_CANDIDATE_LIST: int = 25
+
 STDLIB_TOP_LEVEL: frozenset[str] = frozenset(sys.stdlib_module_names) | {"__future__"}
 
 
@@ -314,8 +400,14 @@ class _RepoResolver:
         self.symbol_by_id: dict[str, ExtractedSymbol] = {}
         self.symbols_by_file_qname: dict[tuple[str, str], ExtractedSymbol] = {}
         self.classes_by_file_name: dict[tuple[str, str], ExtractedSymbol] = {}
+        self.methods_by_file_and_name: dict[tuple[str, str], ExtractedSymbol] = {}
         self.methods_by_name: dict[str, list[ExtractedSymbol]] = {}
         self.functions_by_name: dict[str, list[ExtractedSymbol]] = {}
+        self.files_by_basename: dict[str, list[str]] = {}
+        self.files_by_suffix: dict[str, list[str]] = {}
+        self.go_files_by_dir_suffix: dict[str, list[str]] = {}
+        self.files_by_parent_lower_suffix: dict[str, list[str]] = {}
+        self.php_files_by_lower_suffix: dict[str, list[str]] = {}
         self.file_has_wildcard: dict[str, bool] = {}
         self.file_bindings: dict[str, dict[str, _ResolvedBinding]] = {}
 
@@ -324,12 +416,34 @@ class _RepoResolver:
 
     def _index_symbols(self) -> None:
         for ef in self.files:
+            rel = ef.file.rel_path
+            parts = PurePosixPath(rel).parts
+            fname = parts[-1]
+            self.files_by_basename.setdefault(fname, []).append(rel)
+
+            # Index trailing POSIX path suffixes for O(1) header/Java/PHP matching
+            for idx in range(len(parts)):
+                suffix = "/".join(parts[idx:])
+                self.files_by_suffix.setdefault(suffix, []).append(rel)
+                if ef.file.language == "php":
+                    self.php_files_by_lower_suffix.setdefault(suffix.lower(), []).append(rel)
+
+            parent_parts = parts[:-1]
+            if parent_parts:
+                for idx in range(len(parent_parts)):
+                    psuf_lower = "/".join(parent_parts[idx:]).lower()
+                    self.files_by_parent_lower_suffix.setdefault(psuf_lower, []).append(rel)
+                    if ef.file.language == "go":
+                        psuf = "/".join(parent_parts[idx:])
+                        self.go_files_by_dir_suffix.setdefault(psuf, []).append(rel)
+
             for sym in ef.symbols:
                 self.symbol_by_id[sym.id] = sym
-                self.symbols_by_file_qname.setdefault((ef.file.rel_path, sym.qualified_name), sym)
+                self.symbols_by_file_qname.setdefault((rel, sym.qualified_name), sym)
                 if sym.type == "class":
-                    self.classes_by_file_name.setdefault((ef.file.rel_path, sym.name), sym)
+                    self.classes_by_file_name.setdefault((rel, sym.name), sym)
                 if sym.type == "method":
+                    self.methods_by_file_and_name.setdefault((rel, sym.name), sym)
                     self.methods_by_name.setdefault(sym.name, []).append(sym)
                 elif sym.type == "function":
                     self.functions_by_name.setdefault(sym.name, []).append(sym)
@@ -477,6 +591,13 @@ class _RepoResolver:
                             bindings[bind_name] = _ResolvedBinding("local_module", target_file)
                 continue
 
+            # Node builtin `node:*` modules: treat like stdlib (no noisy ext nodes/calls)
+            if spec.startswith("node:"):
+                bind_name = imp.alias or imp.name
+                if bind_name:
+                    bindings[bind_name] = _ResolvedBinding("stdlib", spec)
+                continue
+
             # Package / external import (e.g. "react", "express", "@scope/pkg")
             ext_id = self._ensure_external_node(spec)
             if (ext_id, imp.line) not in emitted_edges:
@@ -505,7 +626,8 @@ class _RepoResolver:
             for cand in candidates:
                 if cand in known_files:
                     return [cand]
-            return [f for f in known_files if f.endswith(f"/{spec}") or f == spec]
+            clean_spec = posixpath.normpath(spec)
+            return list(self.files_by_suffix.get(clean_spec, []))
 
         if language == "ruby" and kind == "from":
             parent_dir = PurePosixPath(from_file).parent.as_posix()
@@ -517,22 +639,20 @@ class _RepoResolver:
 
         if language == "java":
             path_suffix = f"{spec.replace('.', '/')}.java"
-            return [f for f in known_files if f.endswith(f"/{path_suffix}") or f == path_suffix]
+            return list(self.files_by_suffix.get(path_suffix, []))
 
         if language == "go":
             clean = spec.lstrip("./")
             if not clean:
                 return []
-            matches: list[str] = []
-            for f in known_files:
-                if not f.endswith(".go"):
-                    continue
-                parent = PurePosixPath(f).parent.as_posix()
-                if parent == ".":
-                    continue
-                if parent == clean or parent.endswith(f"/{clean}") or clean.endswith(f"/{parent}"):
-                    matches.append(f)
-            return matches
+            # Exact directory suffix match via O(1) dictionary lookup
+            parts = clean.split("/")
+            for idx in range(len(parts)):
+                sub = "/".join(parts[idx:])
+                hits = self.go_files_by_dir_suffix.get(sub)
+                if hits:
+                    return list(hits)
+            return []
 
         if language == "rust" and (spec.startswith("crate::") or spec.startswith("super::")):
             parts = spec.split("::")[1:]
@@ -550,17 +670,13 @@ class _RepoResolver:
             return []
 
         if language in ("c_sharp", "php"):
-            ns_path = spec.replace(".", "/").replace("\\", "/")
+            ns_path = spec.replace(".", "/").replace("\\", "/").lower()
             if language == "php":
                 cand = f"{ns_path}.php"
-                matches = [f for f in known_files if f.lower().endswith(f"/{cand.lower()}") or f.lower() == cand.lower()]
+                matches = self.php_files_by_lower_suffix.get(cand)
                 if matches:
-                    return matches
-            return [
-                f
-                for f in known_files
-                if PurePosixPath(f).parent.as_posix().lower().endswith(ns_path.lower())
-            ]
+                    return list(matches)
+            return list(self.files_by_parent_lower_suffix.get(ns_path, []))
 
         return []
 
@@ -643,10 +759,12 @@ class _RepoResolver:
     ) -> None:
         file_path = caller.file_path
         if call.is_dynamic or not call.attr_chain:
+            if not call.expr or call.expr.startswith("import("):
+                return
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
-                    expr=call.expr,
+                    expr=call.expr[:120],
                     line=call.line,
                     reason="dynamic_call",
                 )
@@ -721,12 +839,12 @@ class _RepoResolver:
                         CallsEdge(src=caller.id, dst=sym.id, confidence="certain", line=call.line)
                     )
                     return
-                for m in self.methods_by_name.get(method_name, []):
-                    if m.file_path == binding.target:
-                        self.result.call_edges.append(
-                            CallsEdge(src=caller.id, dst=m.id, confidence="likely", line=call.line)
-                        )
-                        return
+                m = self.methods_by_file_and_name.get((binding.target, method_name))
+                if m is not None:
+                    self.result.call_edges.append(
+                        CallsEdge(src=caller.id, dst=m.id, confidence="likely", line=call.line)
+                    )
+                    return
             if binding.kind == "external":
                 ext_id = self._ensure_external_node(f"{binding.target}.{method_name}")
                 self.result.call_edges.append(
@@ -734,12 +852,15 @@ class _RepoResolver:
                 )
                 return
 
+        if method_name in BUILTIN_METHOD_NAMES or method_name in JS_TS_BUILTIN_METHODS or method_name in COMMON_NOISE_METHODS:
+            return
+
         candidates = self.methods_by_name.get(method_name, [])
         if len(candidates) == 1:
             self.result.call_edges.append(
                 CallsEdge(src=caller.id, dst=candidates[0].id, confidence="possible", line=call.line)
             )
-        elif len(candidates) > 1:
+        elif len(candidates) > 1 and len(candidates) <= MAX_METHOD_CANDIDATE_LIST:
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
@@ -748,7 +869,7 @@ class _RepoResolver:
                     reason="ambiguous_attribute",
                 )
             )
-        else:
+        elif len(candidates) == 0:
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
@@ -767,10 +888,12 @@ class _RepoResolver:
         file_path = caller.file_path
 
         if call.is_dynamic or not call.attr_chain:
+            if not call.expr or call.expr.startswith("import("):
+                return
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
-                    expr=call.expr,
+                    expr=call.expr[:120],
                     line=call.line,
                     reason="dynamic_call",
                 )
@@ -801,6 +924,8 @@ class _RepoResolver:
 
             binding = bindings.get(name)
             if binding is not None:
+                if binding.kind == "stdlib":
+                    return
                 if binding.kind == "local_symbol":
                     self.result.call_edges.append(
                         CallsEdge(src=caller.id, dst=binding.target, confidence="certain", line=call.line)
@@ -866,6 +991,8 @@ class _RepoResolver:
                         CallsEdge(src=caller.id, dst=target_sym.id, confidence="certain", line=call.line)
                     )
                     return
+            if binding.kind == "stdlib":
+                return
             if binding.kind == "external":
                 ext_id = self._ensure_external_node(f"{binding.target}.{'.'.join(chain[1:])}")
                 self.result.call_edges.append(
@@ -873,7 +1000,7 @@ class _RepoResolver:
                 )
                 return
 
-        if method_name in JS_TS_BUILTIN_METHODS:
+        if method_name in JS_TS_BUILTIN_METHODS or method_name in COMMON_NOISE_METHODS:
             return
 
         candidates = self.methods_by_name.get(method_name, [])
@@ -881,7 +1008,7 @@ class _RepoResolver:
             self.result.call_edges.append(
                 CallsEdge(src=caller.id, dst=candidates[0].id, confidence="possible", line=call.line)
             )
-        elif len(candidates) > 1:
+        elif len(candidates) > 1 and len(candidates) <= MAX_METHOD_CANDIDATE_LIST:
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
@@ -890,7 +1017,7 @@ class _RepoResolver:
                     reason="ambiguous_attribute",
                 )
             )
-        else:
+        elif len(candidates) == 0:
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
@@ -913,10 +1040,12 @@ class _RepoResolver:
             return
 
         if call.is_dynamic or not call.attr_chain:
+            if not call.expr or call.expr.startswith("import("):
+                return
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
-                    expr=call.expr,
+                    expr=call.expr[:120],
                     line=call.line,
                     reason="dynamic_call",
                 )
@@ -1085,8 +1214,8 @@ class _RepoResolver:
                         )
                         return
 
-        # 2d. Untyped receiver fallback: ignore common builtin container/string methods
-        if method_name in BUILTIN_METHOD_NAMES:
+        # 2d. Untyped receiver fallback: ignore common builtin/noise methods
+        if method_name in BUILTIN_METHOD_NAMES or method_name in COMMON_NOISE_METHODS:
             return
 
         candidates = self.methods_by_name.get(method_name, [])
@@ -1099,7 +1228,7 @@ class _RepoResolver:
                     line=call.line,
                 )
             )
-        elif len(candidates) > 1:
+        elif len(candidates) > 1 and len(candidates) <= MAX_METHOD_CANDIDATE_LIST:
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,
@@ -1108,7 +1237,7 @@ class _RepoResolver:
                     reason="ambiguous_attribute",
                 )
             )
-        else:
+        elif len(candidates) == 0:
             self.result.unresolved.append(
                 UnresolvedCall(
                     function_id=caller.id,

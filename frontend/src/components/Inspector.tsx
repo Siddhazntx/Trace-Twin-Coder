@@ -1255,10 +1255,17 @@ export function Inspector({
                     <table
                       style={{
                         width: "100%",
+                        tableLayout: "fixed",
                         borderCollapse: "collapse",
                         fontSize: 11,
                       }}
                     >
+                      <colgroup>
+                        <col />
+                        <col style={{ width: 72 }} />
+                        <col style={{ width: 56 }} />
+                        <col style={{ width: 52 }} />
+                      </colgroup>
                       <thead>
                         <tr
                           style={{
@@ -1305,7 +1312,7 @@ export function Inspector({
                               className="hover-row"
                               style={{ borderBottom: "1px solid #202636" }}
                             >
-                              <td style={tdStyle}>
+                              <td style={{ ...tdStyle, paddingLeft: 8, minWidth: 0 }}>
                                 <button
                                   type="button"
                                   onClick={() => onFocusNode(row.peerId)}
@@ -1314,6 +1321,9 @@ export function Inspector({
                                     display: "inline-flex",
                                     alignItems: "center",
                                     gap: 5,
+                                    width: "100%",
+                                    minWidth: 0,
+                                    overflow: "hidden",
                                     background: "transparent",
                                     border: "none",
                                     padding: 0,
@@ -1322,7 +1332,6 @@ export function Inspector({
                                     fontWeight: 600,
                                     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
                                     cursor: "pointer",
-                                    maxWidth: 155,
                                   }}
                                 >
                                   <span
@@ -1363,10 +1372,12 @@ export function Inspector({
                               <td
                                 style={{
                                   ...tdStyle,
+                                  paddingRight: 10,
                                   textAlign: "right",
                                   fontWeight: 700,
                                   fontFamily: "monospace",
                                   color: "#f8fafc",
+                                  whiteSpace: "nowrap",
                                 }}
                               >
                                 {row.count}
@@ -1751,7 +1762,14 @@ function SortHeader({
   onClick: () => void;
 }) {
   return (
-    <th style={{ ...thStyle, textAlign: align }}>
+    <th
+      style={{
+        ...thStyle,
+        textAlign: align,
+        paddingRight: align === "right" ? 10 : thStyle.padding,
+        whiteSpace: "nowrap",
+      }}
+    >
       <button
         type="button"
         onClick={onClick}
@@ -1768,6 +1786,7 @@ function SortHeader({
           display: "inline-flex",
           alignItems: "center",
           gap: 3,
+          whiteSpace: "nowrap",
         }}
       >
         <span>{label}</span>
@@ -1913,10 +1932,10 @@ const subtleLinkButtonStyle: React.CSSProperties = {
 };
 
 const thStyle: React.CSSProperties = {
-  padding: "6px 7px",
+  padding: "6px 5px",
 };
 
 const tdStyle: React.CSSProperties = {
-  padding: "6px 7px",
+  padding: "6px 5px",
   verticalAlign: "middle",
 };

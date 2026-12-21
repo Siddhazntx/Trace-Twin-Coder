@@ -162,3 +162,19 @@ def test_graph_builder_and_cli_on_sample_shop(tmp_path: Path) -> None:
     direct = index_repository(SAMPLE_SHOP)
     assert direct.repo.stats.files == payload.repo.stats.files
     assert direct.repo.stats.functions == payload.repo.stats.functions
+
+
+def test_clones_time_budget_returns_gracefully(tmp_path: Path) -> None:
+    fn = (
+        "def fn_{i}(items):\n"
+        "    total = 0\n"
+        "    for x in items:\n"
+        "        if x > {i}:\n"
+        "            total += x\n"
+        "    return total\n\n"
+    )
+    (tmp_path / "m.py").write_text("".join(fn.format(i=i) for i in range(6)), encoding="utf-8")
+    extracted = [extract_file(f) for f in discover_python_files(tmp_path).files]
+    res = detect_clones(extracted, time_budget_seconds=0.0)
+    assert res.eligible_count == 6
+    assert any("time budget" in w.lower() for w in res.warnings)

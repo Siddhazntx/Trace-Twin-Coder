@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Literal, Optional
 
 from app.clones import CloneDetectionResult, detect_clones
+from app.config import (
+    LARGE_REPO_CODE_CHARS,
+    LARGE_REPO_CODE_LINES,
+    LARGE_REPO_FILE_THRESHOLD,
+    LARGE_REPO_MAX_UNRESOLVED,
+    MAX_INDEXED_FILES,
+)
 from app.models import (
     AggregateEdge,
     CallsEdge,
@@ -17,8 +25,13 @@ from app.models import (
     GraphPayload,
     RepoMetadata,
     RepoStats,
+    _cap_code_lines,
 )
-from app.parser.discovery import DiscoveryResult, discover_python_files
+from app.parser.discovery import (
+    DiscoveryResult,
+    discover_from_preloaded,
+    discover_python_files,
+)
 from app.parser.extract import ExtractedFile, extract_file
 from app.parser.resolver import ResolutionResult, resolve_repository
 
@@ -100,11 +113,13 @@ def assemble_graph(
     index_seconds: float,
     url: Optional[str] = None,
     commit_sha: Optional[str] = None,
+    extra_truncated: bool = False,
 ) -> GraphPayload:
     """Assemble a complete `GraphPayload` (`RepoGraph`) from pipeline outputs."""
     file_paths = [ef.file.rel_path for ef in extracted_files]
     nodes: list[GraphNode] = _build_folder_nodes(file_paths)
 
+    is_large_repo = len(extracted_files) > LARGE_REPO_FILE_THRESHOLD
     symbol_file_map: dict[str, str] = {}
     function_count = 0
 
@@ -125,6 +140,18 @@ def assemble_graph(
             symbol_file_map[sym.id] = sym.file_path
             if sym.type in ("function", "method"):
                 function_count += 1
+            code_val = sym.code
+            sig_val = sym.signature
+            doc_val = sym.docstring
+            if is_large_repo:
+                if code_val:
+                    code_val = _cap_code_lines(code_val, LARGE_REPO_CODE_LINES)
+                    if code_val and len(code_val) > LARGE_REPO_CODE_CHARS:
+                        code_val = code_val[:LARGE_REPO_CODE_CHARS] + "\n..."
+                if sig_val and len(sig_val) > 200:
+                    sig_val = sig_val[:200] + "..."
+                if doc_val and len(doc_val) > 200:
+                    doc_val = doc_val[:200] + "..."
             nodes.append(
                 GraphNode(
                     id=sym.id,
@@ -135,9 +162,9 @@ def assemble_graph(
                     start_line=sym.start_line,
                     end_line=sym.end_line,
                     loc=sym.loc,
-                    signature=sym.signature,
-                    docstring=sym.docstring,
-                    code=sym.code,
+                    signature=sig_val,
+                    docstring=doc_val,
+                    code=code_val,
                     is_test=ef.file.is_test,
                 )
             )
@@ -153,19 +180,41 @@ def assemble_graph(
 
     aggregates = _compute_aggregates(resolution.call_edges, symbol_file_map)
 
+    unresolved_items = resolution.unresolved
+    if is_large_repo and unresolved_items:
+        priority = {"dynamic_call": 0, "ambiguous_attribute": 1, "unknown_receiver": 2}
+        seen_unres: set[tuple[str, str, str]] = set()
+        deduped_unres = []
+        for u in unresolved_items:
+            if not u.expr.strip():
+                continue
+            key = (u.function_id, u.expr, u.reason)
+            if key not in seen_unres:
+                seen_unres.add(key)
+                deduped_unres.append(u)
+        if len(deduped_unres) > LARGE_REPO_MAX_UNRESOLVED:
+            deduped_unres.sort(key=lambda u: (priority.get(u.reason, 9), u.function_id, u.line))
+            deduped_unres = deduped_unres[:LARGE_REPO_MAX_UNRESOLVED]
+        unresolved_items = deduped_unres
+
     skipped_reasons = dict(Counter(s.reason for s in discovery.skipped))
+    warnings = list(clones.warnings)
+    if discovery.truncated or extra_truncated:
+        warnings.append(
+            f"Indexed up to {MAX_INDEXED_FILES} priority source files; remaining repository files omitted for speed."
+        )
     stats = RepoStats(
         files=len(extracted_files),
         functions=function_count,
         call_edges=len(resolution.call_edges),
-        unresolved=len(resolution.unresolved),
+        unresolved=len(unresolved_items),
         similar_pairs=len(clones.edges),
         index_seconds=round(index_seconds, 3),
         skipped_files=len(discovery.skipped),
         skipped_reasons=skipped_reasons,
         skipped_details=discovery.skipped,
         clone_truncated=clones.truncated,
-        warnings=list(clones.warnings),
+        warnings=warnings,
     )
 
     repo_meta = RepoMetadata(
@@ -180,7 +229,7 @@ def assemble_graph(
         repo=repo_meta,
         nodes=nodes,
         edges=edges,
-        unresolved=resolution.unresolved,
+        unresolved=unresolved_items,
         aggregates=aggregates,
     )
 
@@ -192,26 +241,73 @@ def index_repository(
     source: Literal["github", "local", "demo"] = "local",
     url: Optional[str] = None,
     commit_sha: Optional[str] = None,
+    progress_callback: Optional[Callable[[str], None]] = None,
+    timings_out: Optional[dict[str, float]] = None,
+    extra_truncated: bool = False,
+    preloaded_files: Optional[tuple[tuple[str, str, str, bool], ...]] = None,
 ) -> GraphPayload:
     """Run discovery, AST extraction, resolution, and clone detection on `repo_root`."""
     t0 = time.perf_counter()
     root = Path(repo_root).resolve()
     name = repo_name or root.name
 
-    discovery = discover_python_files(root)
-    extracted = [extract_file(f) for f in discovery.files]
-    resolution = resolve_repository(extracted)
-    clones = detect_clones(extracted)
-    elapsed = time.perf_counter() - t0
+    t_disc_start = time.perf_counter()
+    if preloaded_files:
+        discovery = discover_from_preloaded(
+            root, preloaded_files, truncated=extra_truncated
+        )
+    else:
+        discovery = discover_python_files(root)
+    t_disc = time.perf_counter() - t_disc_start
 
-    return assemble_graph(
+    total_files = len(discovery.files)
+    t_ext_start = time.perf_counter()
+    extracted: list[ExtractedFile] = []
+    if progress_callback is not None:
+        progress_callback(f"Parsing files (0 / {total_files})...")
+    for idx, f in enumerate(discovery.files, start=1):
+        extracted.append(extract_file(f))
+        if progress_callback is not None and (idx % 40 == 0 or idx == total_files):
+            progress_callback(f"Parsing files ({idx} / {total_files})...")
+    t_ext = time.perf_counter() - t_ext_start
+
+    if progress_callback is not None:
+        progress_callback("Resolving calls...")
+    t_res_start = time.perf_counter()
+    resolution = resolve_repository(extracted)
+    t_res = time.perf_counter() - t_res_start
+
+    if progress_callback is not None:
+        progress_callback("Detecting clones...")
+    t_clone_start = time.perf_counter()
+    clones = detect_clones(extracted)
+    t_clone = time.perf_counter() - t_clone_start
+
+    if progress_callback is not None:
+        progress_callback("Building graph...")
+    t_build_start = time.perf_counter()
+    elapsed_so_far = time.perf_counter() - t0
+    payload = assemble_graph(
         repo_name=name,
         source=source,
         discovery=discovery,
         extracted_files=extracted,
         resolution=resolution,
         clones=clones,
-        index_seconds=elapsed,
+        index_seconds=elapsed_so_far,
         url=url,
         commit_sha=commit_sha,
+        extra_truncated=extra_truncated,
     )
+    t_build = time.perf_counter() - t_build_start
+    payload.repo.stats.index_seconds = round(time.perf_counter() - t0, 3)
+
+    if timings_out is not None:
+        timings_out["discover"] = t_disc
+        timings_out["extract"] = t_ext
+        timings_out["resolve"] = t_res
+        timings_out["clones"] = t_clone
+        timings_out["build"] = t_build
+        timings_out["files"] = float(total_files)
+
+    return payload

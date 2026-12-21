@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from typing import Any, Optional
 
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from app.auth import get_optional_user
 from app.cloner import InvalidRepoURLError
 from app.jobs import JobManager
 from app.models import AnalyzeRequest, AnalyzeResponse, GraphPayload, JobStatusResponse
@@ -22,8 +25,13 @@ def health_check() -> dict[str, str]:
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)
-def analyze_repo(payload: AnalyzeRequest, request: Request) -> AnalyzeResponse:
+def analyze_repo(
+    payload: AnalyzeRequest,
+    request: Request,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_user),
+) -> AnalyzeResponse:
     """Validate a public GitHub URL and enqueue a background analysis job."""
+    _ = current_user
     if not payload.url:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

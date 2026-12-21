@@ -5,6 +5,20 @@ const RAW_BASE_URL =
 
 export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, "");
 
+let currentAccessToken: string | null = null;
+
+export function setApiAccessToken(token: string | null): void {
+  currentAccessToken = token && token.trim() ? token.trim() : null;
+}
+
+function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (currentAccessToken) {
+    headers.Authorization = `Bearer ${currentAccessToken}`;
+  }
+  return headers;
+}
+
 export type JobStatus = "queued" | "cloning" | "indexing" | "done" | "error";
 
 export interface AnalyzeStartResponse {
@@ -19,6 +33,7 @@ export interface JobStatusResponse {
   repo_id?: string | null;
   repo_url?: string | null;
   stage?: string | null;
+  message?: string | null;
   progress?: number | null;
   error?: string | null;
 }
@@ -59,7 +74,7 @@ export async function checkHealth(): Promise<{ status: string }> {
 export async function startAnalysis(url: string): Promise<AnalyzeStartResponse> {
   const response = await fetch(`${API_BASE_URL}/api/analyze`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ url }),
   });
   if (!response.ok) {
@@ -69,7 +84,9 @@ export async function startAnalysis(url: string): Promise<AnalyzeStartResponse> 
 }
 
 export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(jobId)}`);
+  const response = await fetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(jobId)}`, {
+    headers: buildAuthHeaders(),
+  });
   if (!response.ok) {
     throw new Error(await extractErrorMessage(response, "Failed to fetch job status"));
   }
@@ -77,7 +94,9 @@ export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
 }
 
 export async function fetchGraph(jobId: string): Promise<GraphPayload> {
-  const response = await fetch(`${API_BASE_URL}/api/graphs/${encodeURIComponent(jobId)}`);
+  const response = await fetch(`${API_BASE_URL}/api/graphs/${encodeURIComponent(jobId)}`, {
+    headers: buildAuthHeaders(),
+  });
   if (!response.ok) {
     throw new Error(await extractErrorMessage(response, "Failed to fetch graph"));
   }

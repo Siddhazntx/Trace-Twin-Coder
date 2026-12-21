@@ -8,16 +8,20 @@ import hashlib
 import io
 import keyword
 import textwrap
+import time
 import tokenize
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Optional
 
 from app.config import (
     CLONE_SHINGLE_SIZE,
+    CLONE_TIME_BUDGET_SECONDS,
     GENERATED_OR_VENDOR_PATTERNS,
     HOSTED_MAX_CLONE_FUNCTIONS,
+    MAX_CLONE_CANDIDATES_PER_FN,
+    MAX_SHINGLE_FREQ,
     MIN_CLONE_BODY_LINES,
     MIN_CLONE_TOKENS,
     NEAR_CLONE_EMIT_THRESHOLD,
@@ -240,8 +244,12 @@ def detect_clones(
     min_similarity: float = NEAR_CLONE_EMIT_THRESHOLD,
     shingle_size: int = CLONE_SHINGLE_SIZE,
     max_functions: int = HOSTED_MAX_CLONE_FUNCTIONS,
+    max_shingle_freq: int = MAX_SHINGLE_FREQ,
+    max_candidates_per_fn: int = MAX_CLONE_CANDIDATES_PER_FN,
+    time_budget_seconds: float = CLONE_TIME_BUDGET_SECONDS,
 ) -> CloneDetectionResult:
     """Detect exact and near-miss clones across eligible functions in `extracted_files`."""
+    t_start = time.monotonic()
     candidates: list[tuple[ExtractedSymbol, list[str]]] = []
 
     for ef in extracted_files:
@@ -296,37 +304,58 @@ def detect_clones(
                     )
                 )
 
-    # Near-miss clone detection via inverted shingle index
+    # Near-miss clone detection via bounded inverted shingle index
     shingle_index: dict[tuple[str, ...], list[str]] = defaultdict(list)
     for fn_id, shingles in shingles_by_id.items():
         for sh in shingles:
             shingle_index[sh].append(fn_id)
 
     candidate_pairs: set[tuple[str, str]] = set()
-    for fn_id, shingles in shingles_by_id.items():
-        for sh in shingles:
-            for other_id in shingle_index[sh]:
-                if fn_id < other_id:
-                    pair = (fn_id, other_id)
-                    if pair not in exact_pairs:
-                        candidate_pairs.add(pair)
+    budget_exceeded = False
 
-    for src_id, dst_id in sorted(candidate_pairs):
-        sh_a = shingles_by_id[src_id]
-        sh_b = shingles_by_id[dst_id]
-        union_len = len(sh_a | sh_b)
-        if union_len == 0:
-            continue
-        jaccard = len(sh_a & sh_b) / union_len
-        if jaccard >= min_similarity:
-            edges.append(
-                SimilarEdge(
-                    src=src_id,
-                    dst=dst_id,
-                    similarity=round(jaccard, 4),
-                    clone_type="near",
+    for fn_id, shingles in shingles_by_id.items():
+        if time.monotonic() - t_start >= time_budget_seconds:
+            budget_exceeded = True
+            break
+        peer_hits: Counter[str] = Counter()
+        for sh in shingles:
+            bucket = shingle_index[sh]
+            # Skip ultra-common shingles whose posting list exceeds MAX_SHINGLE_FREQ
+            if len(bucket) > max_shingle_freq:
+                continue
+            for other_id in bucket:
+                if other_id != fn_id:
+                    peer_hits[other_id] += 1
+        for other_id, _hits in peer_hits.most_common(max_candidates_per_fn):
+            pair = (fn_id, other_id) if fn_id < other_id else (other_id, fn_id)
+            if pair not in exact_pairs:
+                candidate_pairs.add(pair)
+
+    if not budget_exceeded:
+        for src_id, dst_id in sorted(candidate_pairs):
+            if time.monotonic() - t_start >= time_budget_seconds:
+                budget_exceeded = True
+                break
+            sh_a = shingles_by_id[src_id]
+            sh_b = shingles_by_id[dst_id]
+            union_len = len(sh_a | sh_b)
+            if union_len == 0:
+                continue
+            jaccard = len(sh_a & sh_b) / union_len
+            if jaccard >= min_similarity:
+                edges.append(
+                    SimilarEdge(
+                        src=src_id,
+                        dst=dst_id,
+                        similarity=round(jaccard, 4),
+                        clone_type="near",
+                    )
                 )
-            )
+
+    if budget_exceeded:
+        warnings.append(
+            f"Near-clone scanning hit {time_budget_seconds:.1f}s time budget; partial near-clones returned."
+        )
 
     return CloneDetectionResult(
         edges=edges,

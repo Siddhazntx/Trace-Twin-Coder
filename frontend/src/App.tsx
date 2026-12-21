@@ -1,16 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
+import { Loader2 } from "lucide-react";
 import { checkHealth, fetchGraph, getJobStatus, startAnalysis } from "./api";
 import { BlastPanel } from "./components/BlastPanel";
 import { CompareModal } from "./components/CompareModal";
 import { Inspector } from "./components/Inspector";
+import { LoginPage } from "./components/LoginPage";
 import { MapCanvas } from "./components/MapCanvas";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import {
+  AuthProvider,
+  useAuth,
+  type AuthStatus,
+  type AuthUser,
+} from "./context/AuthContext";
 import { computeBlastRadius } from "./graph/blast";
 import { useGraphStore } from "./store";
 
-export default function App() {
+interface WorkspaceAppProps {
+  authStatus: AuthStatus;
+  authUser: AuthUser | null;
+  onOpenLogin: () => void;
+  onSignOut: () => void;
+}
+
+function WorkspaceApp({
+  authStatus,
+  authUser,
+  onOpenLogin,
+  onSignOut,
+}: WorkspaceAppProps) {
   const {
     graph,
     loading,
@@ -24,6 +44,7 @@ export default function App() {
     similarityThreshold,
     showTests,
     showExternal,
+    sidebarTab,
     focusRequest,
     fitViewSeq,
     blastRootId,
@@ -48,6 +69,7 @@ export default function App() {
     setSimilarityThreshold,
     toggleShowTests,
     toggleShowExternal,
+    setSidebarTab,
     reloadDemo,
   } = useGraphStore("sample_shop");
 
@@ -190,19 +212,19 @@ export default function App() {
       {/* Slim Left Sidebar */}
       <Sidebar
         graph={graph}
+        selectedNodeId={selectedNodeId}
         viewMode={graphViewMode}
-        confidenceFilter={confidenceFilter}
+        sidebarTab={sidebarTab}
         showTests={showTests}
-        showExternal={showExternal}
         recentRepos={recentRepos}
+        onChangeSidebarTab={setSidebarTab}
         onChangeViewMode={setGraphViewMode}
-        onToggleConfidence={toggleConfidence}
-        onToggleShowTests={toggleShowTests}
-        onToggleShowExternal={toggleShowExternal}
         onSelectDemo={(name) => reloadDemo(name)}
         onGraphLoaded={setLiveGraph}
         onBackendSlow={() => setShowColdStartBanner(true)}
         onAnalyzeUrl={(url) => void handleAnalyzeUrl(url)}
+        onFocusNode={focusNode}
+        onDrillInto={drillInto}
       />
 
       {/* Right Main Workspace */}
@@ -217,6 +239,10 @@ export default function App() {
           showTests={showTests}
           showExternal={showExternal}
           hasSimilarForSelected={Boolean(firstSimilarForSelected)}
+          authStatus={authStatus}
+          authUser={authUser}
+          onOpenLogin={onOpenLogin}
+          onSignOut={onSignOut}
           onDrillInto={drillInto}
           onToggleConfidence={toggleConfidence}
           onSimilarityChange={setSimilarityThreshold}
@@ -402,5 +428,56 @@ export default function App() {
       )}
     </div>
     </ReactFlowProvider>
+  );
+}
+
+function AppContent() {
+  const { authStatus, user, openLogin, signOut } = useAuth();
+
+  if (authStatus === "loading") {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          width: "100%",
+          height: "100%",
+          backgroundColor: "#12151c",
+          backgroundImage: "radial-gradient(#252b3b 1.3px, transparent 1.3px)",
+          backgroundSize: "20px 20px",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 12,
+          color: "#94a3b8",
+          fontSize: 13,
+        }}
+      >
+        <Loader2 size={22} className="ttc-spin" style={{ color: "#60a5fa" }} aria-hidden="true" />
+        <span>Loading session...</span>
+      </div>
+    );
+  }
+
+  if (authStatus === "unauthenticated") {
+    return <LoginPage />;
+  }
+
+  return (
+    <WorkspaceApp
+      authStatus={authStatus}
+      authUser={user}
+      onOpenLogin={openLogin}
+      onSignOut={() => void signOut()}
+    />
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }

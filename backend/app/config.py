@@ -22,11 +22,23 @@ IGNORED_DIRS: frozenset[str] = frozenset(
         "coverage",
         "target",
         "vendor",
+        "third_party",
         "bin",
         "obj",
         "out",
         ".gradle",
         ".mvn",
+        "fixtures",
+        "__fixtures__",
+        "testdata",
+        "compiler-conformance",
+        "conformance",
+        "benchmarks",
+        "examples",
+        "docs",
+        "generated",
+        "assets",
+        "static",
     }
 )
 
@@ -58,10 +70,45 @@ IGNORED_PATTERNS: tuple[str, ...] = (
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
+    "*.min.*",
+    "*.bundle.*",
+    "*.generated.*",
+    "*.pb.*",
+    "*_pb2.py",
+    "*_pb2_grpc.py",
 )
 
-MAX_FILE_SIZE_BYTES: int = 300 * 1024  # 300 KB
+# Skip hidden dot-directories (.claude, .cursor, .github, etc.) and dot-files (.eslintrc.js, etc.)
+SKIP_HIDDEN_DOT_PATHS: bool = True
+ALLOWED_DOT_DIRS: set[str] = set()
+ALLOWED_DOT_FILES: set[str] = set()
+
+MAX_FILE_SIZE_BYTES: int = 150_000
+MAX_INDEXED_FILES: int = 400
 MAX_CODE_LINES: int = 200
+MAX_AVG_LINE_LEN: int = 300
+MAX_SINGLE_LINE_LEN: int = 2000
+LARGE_REPO_FILE_THRESHOLD: int = 150
+LARGE_REPO_CODE_LINES: int = 8
+LARGE_REPO_CODE_CHARS: int = 220
+LARGE_REPO_MAX_UNRESOLVED: int = 1500
+
+
+def is_minified_or_generated_text(source: str) -> bool:
+    """Fast check on first 4 KB to reject minified/bundled/generated source files."""
+    if not source:
+        return False
+    sample = source[:4096]
+    lines = sample.splitlines()
+    if not lines:
+        return False
+    total_chars = 0
+    for ln in lines:
+        ln_len = len(ln)
+        if ln_len > MAX_SINGLE_LINE_LEN:
+            return True
+        total_chars += ln_len
+    return (total_chars / len(lines)) > MAX_AVG_LINE_LEN
 
 TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__"})
 
@@ -74,6 +121,9 @@ MIN_CLONE_BODY_LINES: int = 4
 MIN_CLONE_TOKENS: int = 12
 CLONE_SHINGLE_SIZE: int = 5
 HOSTED_MAX_CLONE_FUNCTIONS: int = 5000
+MAX_SHINGLE_FREQ: int = 25
+MAX_CLONE_CANDIDATES_PER_FN: int = 20
+CLONE_TIME_BUDGET_SECONDS: float = 3.0
 
 GENERATED_OR_VENDOR_PATTERNS: tuple[str, ...] = (
     "*_pb2.py",

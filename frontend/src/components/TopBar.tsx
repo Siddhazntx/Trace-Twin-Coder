@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
   ChevronRight,
   Copy,
   Eye,
   ExternalLink,
   Flame,
   FolderGit2,
+  LogIn,
+  LogOut,
   Maximize2,
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
+import type { AuthStatus, AuthUser } from "../context/AuthContext";
 import type { ConfidenceFilter, GraphViewMode } from "../store";
 import type { CallConfidence, GraphNode, GraphPayload } from "../types";
 import { SearchBox } from "./SearchBox";
@@ -24,6 +28,10 @@ export interface TopBarProps {
   showTests: boolean;
   showExternal: boolean;
   hasSimilarForSelected: boolean;
+  authStatus: AuthStatus;
+  authUser: AuthUser | null;
+  onOpenLogin: () => void;
+  onSignOut: () => void;
   onDrillInto: (scopeId: string | null) => void;
   onToggleConfidence: (key: CallConfidence) => void;
   onSimilarityChange: (value: number) => void;
@@ -44,6 +52,22 @@ const CONFIDENCE_OPTIONS: Array<{ key: CallConfidence; color: string }> = [
   { key: "possible", color: "#f87171" },
 ];
 
+function formatProviderLabel(provider: string): string {
+  const lower = provider.toLowerCase();
+  if (lower === "github") return "GitHub";
+  if (lower === "google") return "Google";
+  return "Email";
+}
+
+function getUserInitials(user: AuthUser): string {
+  const source = (user.name || user.email || "U").trim();
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 export function TopBar({
   graph,
   drillScopeId,
@@ -54,6 +78,10 @@ export function TopBar({
   showTests,
   showExternal,
   hasSimilarForSelected,
+  authStatus,
+  authUser,
+  onOpenLogin,
+  onSignOut,
   onDrillInto,
   onToggleConfidence,
   onSimilarityChange,
@@ -68,17 +96,34 @@ export function TopBar({
   onOpenVsCodeSelected,
 }: TopBarProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const filtersRef = useRef<HTMLDivElement>(null);
+  const accountRef = useRef<HTMLDivElement>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement>(null);
+  const accountTriggerId = useId();
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [authUser?.avatarUrl]);
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
-      if (filtersRef.current && !filtersRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (filtersRef.current && !filtersRef.current.contains(target)) {
         setFiltersOpen(false);
+      }
+      if (accountRef.current && !accountRef.current.contains(target)) {
+        setAccountMenuOpen(false);
       }
     };
     const handleEsc = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setFiltersOpen(false);
+        if (accountMenuOpen) {
+          setAccountMenuOpen(false);
+          accountTriggerRef.current?.focus();
+        }
       }
     };
     document.addEventListener("mousedown", handleOutside);
@@ -87,7 +132,7 @@ export function TopBar({
       document.removeEventListener("mousedown", handleOutside);
       window.removeEventListener("keydown", handleEsc);
     };
-  }, []);
+  }, [accountMenuOpen]);
 
   const breadcrumbs = useMemo(() => {
     if (!graph) return [];
@@ -351,6 +396,226 @@ export function TopBar({
               </div>
             )}
           </div>
+
+          {/* Auth Control: Guest pill + Sign in, OR Authenticated avatar popover */}
+          {authStatus === "guest" && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: "3px 7px",
+                  borderRadius: 999,
+                  background: "#12151c",
+                  border: "1px solid #262d3d",
+                  color: "#94a3b8",
+                }}
+              >
+                Guest
+              </span>
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  padding: "5px 10px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  borderRadius: 6,
+                  border: "1px solid rgba(96, 165, 250, 0.45)",
+                  background: "rgba(96, 165, 250, 0.12)",
+                  color: "#93c5fd",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <LogIn size={12} aria-hidden="true" />
+                <span>Sign in</span>
+              </button>
+            </div>
+          )}
+
+          {authStatus === "authenticated" && authUser && (
+            <div ref={accountRef} style={{ position: "relative" }}>
+              <button
+                ref={accountTriggerRef}
+                id={accountTriggerId}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                aria-label={`Account menu for ${authUser.name || authUser.email || "user"}`}
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "3px 7px 3px 4px",
+                  borderRadius: 999,
+                  border: `1px solid ${accountMenuOpen ? "#60a5fa" : "#262d3d"}`,
+                  background: accountMenuOpen ? "rgba(96, 165, 250, 0.14)" : "#12151c",
+                  color: "#e2e8f0",
+                  cursor: "pointer",
+                }}
+              >
+                {authUser.avatarUrl && !avatarFailed ? (
+                  <img
+                    src={authUser.avatarUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: "50%",
+                      objectFit: "cover",
+                      display: "block",
+                      border: "1px solid #323b4f",
+                    }}
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: "50%",
+                      background: "#1e3a5f",
+                      border: "1px solid #3b82f6",
+                      color: "#bfdbfe",
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {getUserInitials(authUser)}
+                  </span>
+                )}
+                <ChevronDown size={12} style={{ color: "#94a3b8" }} aria-hidden="true" />
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  aria-labelledby={accountTriggerId}
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 6px)",
+                    right: 0,
+                    minWidth: 232,
+                    maxWidth: 280,
+                    background: "#171b24",
+                    border: "1px solid #323b4f",
+                    borderRadius: 10,
+                    padding: 10,
+                    boxShadow: "0 18px 36px rgba(0, 0, 0, 0.78)",
+                    zIndex: 75,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: "4px 6px 6px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: "#f8fafc",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {authUser.name || authUser.email || "Signed in"}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: "1px 6px",
+                          borderRadius: 4,
+                          background: "rgba(96, 165, 250, 0.14)",
+                          border: "1px solid rgba(96, 165, 250, 0.35)",
+                          color: "#93c5fd",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {formatProviderLabel(authUser.provider)}
+                      </span>
+                    </div>
+                    {authUser.email && (
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: "#94a3b8",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {authUser.email}
+                      </div>
+                    )}
+                  </div>
+
+                  <hr
+                    aria-hidden="true"
+                    style={{
+                      border: "none",
+                      borderTop: "1px solid #262d3d",
+                      margin: "2px 0",
+                    }}
+                  />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hover-row"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onSignOut();
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      width: "100%",
+                      padding: "7px 8px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: "transparent",
+                      color: "#fca5a5",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <LogOut size={13} aria-hidden="true" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

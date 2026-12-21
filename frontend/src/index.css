@@ -83,3 +83,185 @@ body,
   z-index: 4 !important;
   pointer-events: none !important;
 }
+
+/* Focus-visible accessibility outline across controls */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Login Page & Dark Auth Controls */
+.ttc-login-shell {
+  min-height: 100%;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  background-color: #12151c;
+  background-image: radial-gradient(#252b3b 1.3px, transparent 1.3px);
+  background-size: 20px 20px;
+  display: flex;
+  flex-direction: column;
+  padding: 28px 24px;
+}
+
+.ttc-login-grid {
+  width: 100%;
+  max-width: 1120px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 440px);
+  gap: 48px;
+  align-items: center;
+}
+
+@media (max-width: 960px) {
+  .ttc-login-shell {
+    justify-content: flex-start;
+    padding: 24px 16px;
+  }
+
+  .ttc-login-grid {
+    grid-template-columns: minmax(0, 460px);
+    justify-content: center;
+    gap: 28px;
+  }
+
+  .ttc-login-preview-frame {
+    display: none;
+  }
+}
+
+.ttc-login-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #323b4f;
+  background: #12151c;
+  color: #f1f5f9;
+  font: inherit;
+  font-size: max(0.9375rem, 15px);
+  line-height: 1.4;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ttc-login-input::placeholder {
+  color: #64748b;
+}
+
+.ttc-login-input:hover:not(:disabled) {
+  border-color: #475569;
+}
+
+.ttc-login-input:focus {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.16);
+}
+
+.ttc-login-input:is(:user-invalid, .ttc-input-invalid) {
+  border-color: #f87171;
+  background: rgba(248, 113, 113, 0.06);
+}
+
+.ttc-login-input:is(:user-valid) {
+  border-color: #34d399;
+}
+
+.ttc-login-btn-primary {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #3b82f6;
+  background: #2563eb;
+  color: #ffffff;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ttc-login-btn-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #60a5fa;
+}
+
+.ttc-login-btn-primary:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.ttc-login-btn-secondary {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #323b4f;
+  background: #171b24;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ttc-login-btn-secondary:hover:not(:disabled) {
+  background: #222838;
+  border-color: #475569;
+}
+
+.ttc-login-btn-secondary:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.ttc-login-btn-guest {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #323b4f;
+  background: rgba(96, 165, 250, 0.08);
+  color: #93c5fd;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ttc-login-btn-guest:hover:not(:disabled) {
+  background: rgba(96, 165, 250, 0.16);
+  border-color: #60a5fa;
+  color: #eff6ff;
+}
+
+@keyframes ttc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ttc-spin {
+  animation: ttc-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ttc-spin {
+    animation-duration: 2.2s;
+  }
+}

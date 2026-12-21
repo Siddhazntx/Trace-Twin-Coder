@@ -14,8 +14,14 @@ env/
 # Node / Frontend
 node_modules/
 frontend/dist/
+
+# Environment & Secrets
 .env
 .env.*
+*.env
+!.env.example
+*.pem
+*.key
 
 # Editor / OS
 .vscode/

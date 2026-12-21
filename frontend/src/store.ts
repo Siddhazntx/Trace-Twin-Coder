@@ -5,6 +5,7 @@ import type { CallConfidence, CloneType, GraphNode, GraphPayload } from "./types
 
 export type ConfidenceFilter = Record<CallConfidence, boolean>;
 export type GraphViewMode = "architecture" | "calls" | "clones";
+export type SidebarTab = "explorer" | "controls";
 
 export interface FocusRequest {
   nodeId: string;
@@ -26,6 +27,25 @@ export interface RecentRepo {
 }
 
 const RECENT_REPOS_KEY = "twintrace:recentRepos";
+const SIDEBAR_TAB_KEY = "twintrace:sidebarTab";
+
+function loadSidebarTab(): SidebarTab {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_TAB_KEY);
+    if (raw === "controls" || raw === "explorer") return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return "controls";
+}
+
+function saveSidebarTab(tab: SidebarTab): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_TAB_KEY, tab);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadRecentRepos(): RecentRepo[] {
   try {
@@ -63,6 +83,7 @@ export interface GraphStore {
   similarityThreshold: number;
   showTests: boolean;
   showExternal: boolean;
+  sidebarTab: SidebarTab;
   focusRequest: FocusRequest | null;
   fitViewSeq: number;
   blastRootId: string | null;
@@ -92,6 +113,7 @@ export interface GraphStore {
   setSimilarityThreshold: (value: number) => void;
   toggleShowTests: () => void;
   toggleShowExternal: () => void;
+  setSidebarTab: (tab: SidebarTab) => void;
   reloadDemo: (name?: string) => void;
 }
 
@@ -113,6 +135,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(0.7);
   const [showTests, setShowTests] = useState<boolean>(false);
   const [showExternal, setShowExternal] = useState<boolean>(false);
+  const [sidebarTab, setSidebarTabState] = useState<SidebarTab>(loadSidebarTab);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const [fitViewSeq, setFitViewSeq] = useState<number>(1);
   const [blastRootId, setBlastRootId] = useState<string | null>(null);
@@ -236,16 +259,21 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
         const nodeById = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
         const target = nodeById.get(nodeId);
         if (target) {
-          if (graphViewMode === "architecture") {
-            if (target.type === "folder") {
-              setDrillScopeId(
-                target.parent && target.parent !== "dir:." ? target.parent : null
-              );
-            } else if (target.type === "file") {
-              setDrillScopeId(
-                target.parent && target.parent !== "dir:." ? target.parent : null
-              );
-            } else if (target.type === "class" || target.type === "function" || target.type === "method") {
+          if (target.type === "folder") {
+            if (graphViewMode !== "architecture") {
+              setGraphViewModeState("architecture");
+            }
+            setDrillScopeId(
+              target.parent && target.parent !== "dir:." ? target.parent : null
+            );
+          } else if (target.type === "file") {
+            if (graphViewMode !== "architecture") {
+              setGraphViewModeState("architecture");
+            }
+            setDrillScopeId(
+              target.parent && target.parent !== "dir:." ? target.parent : null
+            );
+          } else if (graphViewMode === "architecture" && (target.type === "class" || target.type === "function" || target.type === "method")) {
               // Walk up to enclosing file so the symbol is visible in the drilled view
               let cur: string | null | undefined = target.parent;
               let enclosingFile: string | null = null;
@@ -265,7 +293,6 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
               }
             }
           }
-        }
       }
       setSelectedNodeId(nodeId);
       setSelectedEdgeId(null);
@@ -309,6 +336,8 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
       setFocusRequest(null);
       setBlastRootId(null);
       setCompareTarget(null);
+      setSidebarTabState("explorer");
+      saveSidebarTab("explorer");
       setFitViewSeq((s) => s + 1);
       recordRecent({
         id: payload.repo.url || payload.repo.name,
@@ -343,6 +372,11 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     setShowExternal((prev) => !prev);
   }, []);
 
+  const setSidebarTab = useCallback((tab: SidebarTab) => {
+    setSidebarTabState(tab);
+    saveSidebarTab(tab);
+  }, []);
+
   return {
     graph,
     loading,
@@ -356,6 +390,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     similarityThreshold,
     showTests,
     showExternal,
+    sidebarTab,
     focusRequest,
     fitViewSeq,
     blastRootId,
@@ -380,6 +415,7 @@ export function useGraphStore(initialDemo = "sample_shop"): GraphStore {
     setSimilarityThreshold,
     toggleShowTests,
     toggleShowExternal,
+    setSidebarTab,
     reloadDemo,
   };
 }

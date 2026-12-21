@@ -16,6 +16,8 @@ pnpm-debug.log*
 # Local environment files
 .env
 .env.*
+*.env
+!.env.example
 *.local
 
 # Editor / OS

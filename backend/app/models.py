@@ -205,6 +205,7 @@ class JobStatusResponse(BaseModel):
     repo_id: Optional[str] = None
     repo_url: Optional[str] = None
     stage: Optional[str] = None
+    message: Optional[str] = None
     progress: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     error: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
